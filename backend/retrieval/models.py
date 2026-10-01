@@ -1,9 +1,18 @@
 """Pydantic return models for the retrieval layer.
 
 These models are the contract between retrieval, the LLM layer, and the API.
+Every field must be producible from the Neo4j graph that ingestion builds.
 Change them deliberately and tell the team.
+
+ID conventions (these strings become citation IDs, so they must be stable):
+  contributor_id  -- Contributor.contributor_id, assigned by identity resolution
+  sha             -- full 40-char commit SHA
+  pr_key          -- "owner/repo#number"
+  file_key        -- "owner/repo:path/to/file.py"
+  component_key   -- "owner/repo:component" (component = top-level folder)
 """
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -17,6 +26,11 @@ QueryErrorKind = Literal[
     "internal",    # unexpected bug in our code; details are logged
 ]
 
+# GitHub review states we keep. PENDING (unsubmitted draft) reviews are not ingested.
+ReviewState = Literal["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]
+
+
+# --- Cypher runner --------------------------------------------------------------
 
 class QueryError(BaseModel):
     """Why a Cypher query did not produce results."""
@@ -42,3 +56,97 @@ class QueryResult(BaseModel):
     )
     truncated: bool = Field(default=False, description="True if more rows existed than the row cap allowed.")
     error: QueryError | None = None
+
+
+# --- People -----------------------------------------------------------------------
+
+class ContributorRef(BaseModel):
+    """Minimal pointer to a Contributor node. Embedded wherever a person appears."""
+
+    contributor_id: str = Field(description="Stable ID from identity resolution. Citation ID for this person.")
+    display_name: str = Field(description="Best human-readable name after merging aliases.")
+    github_login: str | None = Field(default=None, description="GitHub username, if any identity has one.")
+    is_bot: bool = Field(default=False, description="True for automation accounts (dependabot, CI bots).")
+
+
+class ReviewerRef(ContributorRef):
+    """A contributor who submitted a review on a pull request."""
+
+    state: ReviewState = Field(description="Review outcome. CHANGES_REQUESTED/COMMENTED usually show more engagement than APPROVED.")
+    submitted_at: datetime | None = None
+
+
+# --- Topic search hits ------------------------------------------------------------
+
+class CommitRef(BaseModel):
+    """One commit and where it sits in the graph (author, files, components)."""
+
+    sha: str = Field(description="Full commit SHA. Citation ID for this commit.")
+    repo: str = Field(description='"owner/repo"')
+    message: str = Field(description="Commit message as written by the author.")
+    summary: str | None = Field(default=None, description="LLM-generated plain-English summary; None if not summarized yet.")
+    committed_at: datetime
+    author: ContributorRef
+    additions: int = Field(default=0, ge=0)
+    deletions: int = Field(default=0, ge=0)
+    file_keys: list[str] = Field(default_factory=list, description="Files modified (Commit-[:MODIFIES]->File).")
+    component_keys: list[str] = Field(default_factory=list, description="Components those files belong to (File-[:BELONGS_TO]->Component).")
+
+
+class CommitHit(CommitRef):
+    """A commit returned by vector search, with how well it matched the topic."""
+
+    similarity: float = Field(ge=0.0, le=1.0, description="Vector-index similarity of the commit summary to the topic; 1 = identical.")
+
+
+class PullRequestHit(BaseModel):
+    """A pull request returned by vector search, with its author and reviewers."""
+
+    pr_key: str = Field(description='"owner/repo#number". Citation ID for this PR.')
+    repo: str = Field(description='"owner/repo"')
+    number: int
+    title: str
+    summary: str | None = Field(default=None, description="LLM-generated plain-English summary; None if not summarized yet.")
+    created_at: datetime
+    merged_at: datetime | None = Field(default=None, description="None if the PR was closed without merging or is still open.")
+    author: ContributorRef = Field(description="Who opened the PR (Contributor-[:OPENED]->PullRequest).")
+    reviewers: list[ReviewerRef] = Field(default_factory=list, description="One entry per submitted review (Contributor-[:REVIEWED]->PullRequest).")
+    commit_shas: list[str] = Field(default_factory=list, description="Commits in the PR (PullRequest-[:INCLUDES]->Commit). May be empty for squash merges.")
+    component_keys: list[str] = Field(default_factory=list, description="Components touched by the PR's commits.")
+    similarity: float = Field(ge=0.0, le=1.0, description="Vector-index similarity of the PR summary to the topic; 1 = identical.")
+
+
+# --- Component / contributor activity --------------------------------------------
+
+class ContributorRow(BaseModel):
+    """Raw activity of one contributor inside one component (no ranking)."""
+
+    contributor: ContributorRef
+    component_key: str
+    commit_count: int = Field(ge=0, description="Non-excluded commits touching files in this component.")
+    lines_changed: int = Field(ge=0, description="Additions + deletions in this component.")
+    review_count: int = Field(default=0, ge=0, description="Reviews on PRs that touched this component.")
+    last_active: datetime | None = Field(default=None, description="Most recent commit or review in this component.")
+
+
+class ExpertRow(ContributorRow):
+    """Contributor activity in a component plus the computed expertise score (EXPERT_IN)."""
+
+    score: float = Field(ge=0.0, description="EXPERT_IN.score; higher = more expertise. Scale is defined by the expertise scorer (TBD).")
+
+
+class ContributorProfile(BaseModel):
+    """Everything we know about one contributor, for "what does X work on?" questions."""
+
+    contributor: ContributorRef
+    first_active: datetime | None = None
+    last_active: datetime | None = None
+    commit_count: int = Field(default=0, ge=0, description="Non-excluded commits across all components.")
+    pr_count: int = Field(default=0, ge=0, description="Pull requests opened.")
+    review_count: int = Field(default=0, ge=0, description="Reviews submitted.")
+    top_components: list[ExpertRow] = Field(default_factory=list, description="Components ranked by this person's expertise score, best first.")
+    recent_commits: list[CommitRef] = Field(default_factory=list, description="Latest non-excluded commits, newest first.")
+    other_matches: list[ContributorRef] = Field(
+        default_factory=list,
+        description="Other contributors whose name also matched the lookup. Non-empty means the name was ambiguous.",
+    )
