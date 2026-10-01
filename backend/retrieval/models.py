@@ -99,8 +99,8 @@ class CommitHit(CommitRef):
     similarity: float = Field(ge=0.0, le=1.0, description="Vector-index similarity of the commit summary to the topic; 1 = identical.")
 
 
-class PullRequestHit(BaseModel):
-    """A pull request returned by vector search, with its author and reviewers."""
+class PullRequestRef(BaseModel):
+    """One pull request with its author, reviewers, commits and components."""
 
     pr_key: str = Field(description='"owner/repo#number". Citation ID for this PR.')
     repo: str = Field(description='"owner/repo"')
@@ -112,7 +112,12 @@ class PullRequestHit(BaseModel):
     author: ContributorRef = Field(description="Who opened the PR (Contributor-[:OPENED]->PullRequest).")
     reviewers: list[ReviewerRef] = Field(default_factory=list, description="One entry per submitted review (Contributor-[:REVIEWED]->PullRequest).")
     commit_shas: list[str] = Field(default_factory=list, description="Commits in the PR (PullRequest-[:INCLUDES]->Commit). May be empty for squash merges.")
-    component_keys: list[str] = Field(default_factory=list, description="Components touched by the PR's commits.")
+    component_keys: list[str] = Field(default_factory=list, description="Components touched by the PR's changed files.")
+
+
+class PullRequestHit(PullRequestRef):
+    """A pull request returned by vector search, with how well it matched the topic."""
+
     similarity: float = Field(ge=0.0, le=1.0, description="Vector-index similarity of the PR summary to the topic; 1 = identical.")
 
 
