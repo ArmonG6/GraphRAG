@@ -1,0 +1,533 @@
+"""Context assembly: turn retrieval results into what the answer step needs.
+
+Produces three things, with no LLM call and no database access:
+  text       -- compact, tagged facts the answer LLM is allowed to use
+  citations  -- tag -> real ID lookup table, used to check the LLM's citations
+  nodes/edges -- the traversal path shown in the graph explorer
+
+Citation tags look like [Contributor1], [Commit2], [PR1]. They are short so the
+LLM copies them reliably (it would mangle 40-char SHAs); `citations` maps each
+tag back to the real ID. Only entities that actually appear in `text` get a tag.
+"""
+
+import json
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+from retrieval.models import (
+    CommitHit,
+    CommitRef,
+    ContributorProfile,
+    ContributorRef,
+    ContributorRow,
+    ExpertRow,
+    PullRequestHit,
+    QueryResult,
+)
+
+CitationKind = Literal["contributor", "commit", "pr", "component", "file", "row"]
+
+# Tag prefix per kind: [Contributor1], [Commit1], [PR1], [Component1], [File1], [Row1].
+TAG_PREFIX: dict[str, str] = {
+    "contributor": "Contributor",
+    "commit": "Commit",
+    "pr": "PR",
+    "component": "Component",
+    "file": "File",
+    "row": "Row",
+}
+TAG_PATTERN = r"(?:Contributor|Commit|PR|Component|File|Row)\d+"
+
+NodeKind = Literal["topic", "contributor", "commit", "pr", "component", "file"]
+EdgeType = Literal[
+    "MATCHED",         # Topic -> Commit/PR (vector search hit)          {similarity}
+    "AUTHORED",        # Contributor -> Commit
+    "OPENED",          # Contributor -> PR
+    "REVIEWED",        # Contributor -> PR                               {states}
+    "INCLUDES",        # PR -> Commit
+    "MODIFIES",        # Commit -> File
+    "TOUCHES",         # Commit/PR -> Component (shortcut for MODIFIES -> File -> BELONGS_TO)
+    "EXPERT_IN",       # Contributor -> Component                        {score, ...}
+    "CONTRIBUTED_TO",  # Contributor -> Component, unranked activity     {commit_count, review_count}
+]
+
+
+class Citation(BaseModel):
+    """One entry of the lookup table: what a tag like [Commit1] really points to."""
+
+    label: str = Field(pattern=rf"^{TAG_PATTERN}$", description='Tag without brackets, e.g. "Commit1".')
+    kind: CitationKind
+    ref_id: str = Field(description="Real ID: contributor_id, full SHA, pr_key, component_key, file_key, or row index.")
+    title: str = Field(description='Short readable name for the UI, e.g. "Ada Park" or a commit message.')
+
+
+class PathNode(BaseModel):
+    """A node in the graph explorer. `id` is the real ID so the frontend can link it."""
+
+    id: str
+    kind: NodeKind
+    label: str = Field(description="Display text.")
+
+
+class PathEdge(BaseModel):
+    """A relationship in the graph explorer, between two PathNode ids."""
+
+    source: str
+    target: str
+    type: EdgeType
+    properties: dict[str, Any] = Field(default_factory=dict, description="e.g. {'score': 0.92} or {'states': ['APPROVED']}")
+
+
+class AssembledContext(BaseModel):
+    """Everything the answer step and the graph explorer need for one question."""
+
+    text: str = Field(description="Tagged facts for the answer LLM. The only facts it may use.")
+    citations: dict[str, Citation] = Field(default_factory=dict, description="Tag (without brackets) -> Citation.")
+    nodes: list[PathNode] = Field(default_factory=list)
+    edges: list[PathEdge] = Field(default_factory=list)
+    omitted: dict[str, int] = Field(
+        default_factory=dict,
+        description="Items cut per section to fit the size limit, e.g. {'commits': 4}. Empty if nothing was cut.",
+    )
+
+    @model_validator(mode="after")
+    def _keys_match_labels(self) -> "AssembledContext":
+        for key, citation in self.citations.items():
+            if key != citation.label:
+                raise ValueError(f"citations key {key!r} does not match its label {citation.label!r}")
+        return self
+
+
+# --- Tag registry -------------------------------------------------------------------
+
+class TagRegistry:
+    """Hands out citation tags: the same entity always gets the same tag.
+
+    Supports checkpoint/rollback so an item that turns out not to fit the size
+    limit can be withdrawn together with any tags it created:
+
+        mark = registry.checkpoint()
+        lines = render(item, registry)      # may create new tags
+        if too_big(lines):
+            registry.rollback(mark)         # those tags never existed
+    """
+
+    def __init__(self) -> None:
+        self._labels: dict[tuple[str, str], str] = {}  # (kind, ref_id) -> label
+        self._citations: dict[str, Citation] = {}      # label -> Citation, in creation order
+        self._counts: dict[str, int] = {}              # kind -> last number used
+
+    def tag(self, kind: CitationKind, ref_id: str, title: str) -> str:
+        """Return the tag (without brackets) for this entity, creating it on first sight."""
+
+        #If we've seen this entity before, find out what tag we gave it and return it
+        if label := self._labels.get((kind, ref_id)):
+            return label
+        #next number fot his kind of entity?
+        number = self._counts.get(kind, 0) + 1
+        #Create tag, prefix + numer -> Ex.) "Contributor1"
+        label = f"{TAG_PREFIX[kind]}{number}"
+        # Remember the counter
+        self._counts[kind] = number
+        #Remember who got this tag
+        self._labels[(kind, ref_id)] = label
+        #Add a row to the lookip table
+        self._citations[label] = Citation(label=label, kind=kind, ref_id=ref_id, title=title)
+        return label
+
+    def checkpoint(self) -> int:
+        return len(self._citations)
+
+    def rollback(self, checkpoint: int) -> None:
+        """Forget every tag created after `checkpoint`.
+
+        Tags are removed newest first, so each kind's counter steps back with
+        them and the next tag reuses the number: no gaps.
+        """
+        for label in reversed(list(self._citations)[checkpoint:]):
+            citation = self._citations.pop(label)
+            del self._labels[(citation.kind, citation.ref_id)]
+            self._counts[citation.kind] -= 1
+
+    @property
+    def citations(self) -> dict[str, Citation]:
+        return dict(self._citations)
+
+
+# --- Section renderers --------------------------------------------------------------
+# Each renderer formats one item as a few lines and tags every entity it mentions.
+# They only format; deciding what fits the size limit happens in the assembler.
+
+SUMMARY_CHARS = 200
+TITLE_CHARS = 80
+ROW_CHARS = 300
+FILES_PER_COMMIT = 3
+RECENT_COMMITS_IN_PROFILE = 3
+
+
+def clip(text: str, limit: int) -> str:
+    """Collapse whitespace and cut at a word boundary, adding "…" if shortened."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut[limit // 2:]:  # only back up to a space if that doesn't lose too much
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:") + "…"
+
+
+def _date(value: datetime | None) -> str:
+    return value.date().isoformat() if value else "unknown"
+
+
+def _local(key: str) -> str:
+    """"owner/repo:cache/lru.py" -> "cache/lru.py"."""
+    return key.split(":", 1)[-1]
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _person(reg: TagRegistry, person: ContributorRef) -> str:
+    tag = reg.tag("contributor", person.contributor_id, person.display_name)
+    return f"[{tag}] {person.display_name}" + (" (bot)" if person.is_bot else "")
+
+
+def _component(reg: TagRegistry, component_key: str) -> str:
+    tag = reg.tag("component", component_key, _local(component_key))
+    return f"[{tag}] {_local(component_key)}"
+
+
+def _commit_tag(reg: TagRegistry, commit: CommitRef) -> str:
+    return reg.tag("commit", commit.sha, clip(commit.message, TITLE_CHARS))
+
+
+def _topic_suffix(topic: str | None) -> str:
+    return f' "{clip(topic, TITLE_CHARS)}"' if topic else " the topic"
+
+
+# Headers
+
+def render_profile_header() -> str:
+    return "## Contributor profile"
+
+
+def render_experts_header(reg: TagRegistry, component_key: str) -> str:
+    return f"## Experts on {_component(reg, component_key)}"
+
+
+def render_contributors_header(reg: TagRegistry, component_key: str) -> str:
+    return f"## Contributors to {_component(reg, component_key)}"
+
+
+def render_prs_header(topic: str | None) -> str:
+    return f"## Pull requests matching{_topic_suffix(topic)}"
+
+
+def render_commits_header(topic: str | None) -> str:
+    return f"## Commits matching{_topic_suffix(topic)}"
+
+
+def render_query_header(result: QueryResult) -> str:
+    return "## Query results" + (" (more rows existed and were cut)" if result.truncated else "")
+
+
+# Items
+
+def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
+    who = _person(reg, p.contributor)
+    login = f" (@{p.contributor.github_login})" if p.contributor.github_login else ""
+    lines = [
+        f"{who}{login} · active {_date(p.first_active)} to {_date(p.last_active)} · "
+        f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'review')}"
+    ]
+    if p.top_components:
+        parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f})" for r in p.top_components]
+        lines.append("  top components: " + ", ".join(parts))
+    for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
+        lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(c.message, TITLE_CHARS)}")
+    if p.other_matches:
+        others = ", ".join(_person(reg, m) for m in p.other_matches)
+        lines.append(f"  Note: the name lookup also matched {others}. Mention this ambiguity.")
+    return lines
+
+
+def render_expert(row: ExpertRow, reg: TagRegistry) -> list[str]:
+    return [
+        f"- {_person(reg, row.contributor)}: score {row.score:.2f} · {_count(row.commit_count, 'commit')} · "
+        f"{row.lines_changed} lines · {_count(row.review_count, 'review')} · last active {_date(row.last_active)}"
+    ]
+
+
+def render_contributor(row: ContributorRow, reg: TagRegistry) -> list[str]:
+    return [
+        f"- {_person(reg, row.contributor)}: {_count(row.commit_count, 'commit')} · "
+        f"{row.lines_changed} lines · {_count(row.review_count, 'review')} · last active {_date(row.last_active)}"
+    ]
+
+
+def render_pr(pr: PullRequestHit, reg: TagRegistry) -> list[str]:
+    tag = reg.tag("pr", pr.pr_key, clip(pr.title, TITLE_CHARS))
+    status = f"merged {_date(pr.merged_at)}" if pr.merged_at else f"opened {_date(pr.created_at)}, not merged"
+    components = ", ".join(_component(reg, k) for k in pr.component_keys)
+    lines = [
+        f'- [{tag}] #{pr.number} "{clip(pr.title, TITLE_CHARS)}" by {_person(reg, pr.author)}, '
+        f"{status} (similarity {pr.similarity:.2f})" + (f" → {components}" if components else "")
+    ]
+    # One line per reviewer, listing all their review states in order.
+    states: dict[str, list[str]] = {}
+    people: dict[str, ContributorRef] = {}
+    for review in pr.reviewers:
+        states.setdefault(review.contributor_id, []).append(review.state)
+        people.setdefault(review.contributor_id, review)
+    if people:
+        reviews = "; ".join(f"{_person(reg, people[pid])} ({', '.join(states[pid])})" for pid in people)
+        lines.append(f"  reviews: {reviews}")
+    else:
+        lines.append("  reviews: none")
+    if pr.summary:
+        lines.append(f"  summary: {clip(pr.summary, SUMMARY_CHARS)}")
+    return lines
+
+
+def render_commit(c: CommitHit, reg: TagRegistry) -> list[str]:
+    tag = _commit_tag(reg, c)
+    components = ", ".join(_component(reg, k) for k in c.component_keys)
+    lines = [
+        f"- [{tag}] {c.sha[:7]} by {_person(reg, c.author)}, {_date(c.committed_at)} "
+        f"(similarity {c.similarity:.2f})" + (f" → {components}" if components else "")
+    ]
+    if c.summary:
+        lines.append(f"  summary: {clip(c.summary, SUMMARY_CHARS)}")
+    else:
+        lines.append(f"  message: {clip(c.message, SUMMARY_CHARS)}")
+    if c.file_keys:
+        files = [f"[{reg.tag('file', k, _local(k))}] {_local(k)}" for k in c.file_keys[:FILES_PER_COMMIT]]
+        extra = len(c.file_keys) - FILES_PER_COMMIT
+        lines.append("  files: " + ", ".join(files) + (f", +{_count(extra, 'more file')}" if extra > 0 else ""))
+    return lines
+
+
+def render_row(row: dict[str, Any], index: int, reg: TagRegistry) -> list[str]:
+    """`index` is the row's 1-based position in the query result; rows have no real ID."""
+    body = clip(json.dumps(row, separators=(",", ":"), default=str), ROW_CHARS)
+    tag = reg.tag("row", str(index), clip(body, TITLE_CHARS))
+    return [f"- [{tag}] {body}"]
+
+
+def render_query_failure(result: QueryResult) -> list[str]:
+    """A failed run_cypher is reported as a failure, never as data."""
+    return [f"Query failed ({result.error.kind}): {clip(result.error.message, SUMMARY_CHARS)}"]
+
+
+# --- Assembler ----------------------------------------------------------------------
+
+DEFAULT_MAX_CHARS = 6000  # ~1500 tokens; tune once the LLM is chosen
+EMPTY_CONTEXT = "No relevant data was found in the repository graph."
+ALL_OMITTED = "Data was found but none of it fit the size limit."
+
+
+@dataclass
+class _Section:
+    name: str                                          # key in AssembledContext.omitted
+    unit: str                                          # singular noun for "+N more ..." notes
+    header: Callable[[TagRegistry], str]
+    items: list[Any]                                   # most relevant first
+    render: Callable[[Any, TagRegistry], list[str]]
+
+
+def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
+    groups: dict[str, list] = {}
+    for row in rows:
+        groups.setdefault(row.component_key, []).append(row)
+    return groups
+
+
+def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher) -> list[_Section]:
+    """All sections in priority order: people first, raw query rows last."""
+    sections: list[_Section] = []
+    if profile:
+        sections.append(_Section("profile", "profile", lambda reg: render_profile_header(), [profile], render_profile))
+    for key, rows in _group_by_component(experts).items():
+        sections.append(_Section("experts", "expert", lambda reg, k=key: render_experts_header(reg, k), rows, render_expert))
+    for key, rows in _group_by_component(contributors).items():
+        sections.append(_Section("contributors", "contributor", lambda reg, k=key: render_contributors_header(reg, k),
+                                 rows, render_contributor))
+    if pr_hits:
+        sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic), list(pr_hits), render_pr))
+    if commit_hits:
+        sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic), list(commit_hits), render_commit))
+    if cypher is not None:
+        header = lambda reg: render_query_header(cypher)  # noqa: E731
+        if not cypher.ok:
+            sections.append(_Section("rows", "row", header, [cypher], lambda r, reg: render_query_failure(r)))
+        elif not cypher.rows:
+            sections.append(_Section("rows", "row", header, [cypher], lambda r, reg: ["Query returned no rows."]))
+        else:
+            sections.append(_Section("rows", "row", header, list(enumerate(cypher.rows, 1)),
+                                     lambda pair, reg: render_row(pair[1], pair[0], reg)))
+    return sections
+
+
+def _join(blocks: list[list[str]]) -> str:
+    return "\n\n".join("\n".join(block) for block in blocks)
+
+
+def _more_note(n: int, unit: str) -> str:
+    return f"  (+{n} more {unit}{'' if n == 1 else 's'} omitted to fit the size limit)"
+
+
+def assemble_context(
+    *,
+    topic: str | None = None,
+    profile: ContributorProfile | None = None,
+    experts: Iterable[ExpertRow] = (),
+    contributors: Iterable[ContributorRow] = (),
+    pr_hits: Iterable[PullRequestHit] = (),
+    commit_hits: Iterable[CommitHit] = (),
+    cypher: QueryResult | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> AssembledContext:
+    """Turn retrieval results into tagged text + citation table, within `max_chars`.
+
+    Sections are filled in priority order (profile, experts, contributors, PRs,
+    commits, query rows), items in the order given (callers pass most relevant
+    first). An item is never cut in half: if it does not fit, it and the rest of
+    its section are dropped, its tags are withdrawn, and a "+N more" note is added.
+    Space for that note is reserved up front, so the text never exceeds `max_chars`.
+    """
+    reg = TagRegistry()
+    blocks: list[list[str]] = []
+    omitted: dict[str, int] = {}
+    shown_items: dict[str, list[Any]] = {}  # section name -> items that made it into the text
+
+    def fits(candidate: list[list[str]], reserve: int = 0) -> bool:
+        return len(_join(candidate)) + reserve <= max_chars
+
+    for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher):
+        section_mark = reg.checkpoint()
+        lines = [section.header(reg)]
+        shown = 0
+        for i, item in enumerate(section.items):
+            item_mark = reg.checkpoint()
+            candidate = lines + section.render(item, reg)
+            remaining = len(section.items) - i - 1
+            reserve = len(_more_note(remaining, section.unit)) + 1 if remaining else 0
+            if not fits(blocks + [candidate], reserve):
+                reg.rollback(item_mark)
+                break
+            lines, shown = candidate, shown + 1
+
+        dropped = len(section.items) - shown
+        if dropped:
+            omitted[section.name] = omitted.get(section.name, 0) + dropped
+        if shown:
+            if dropped:
+                lines.append(_more_note(dropped, section.unit))
+            blocks.append(lines)
+            shown_items.setdefault(section.name, []).extend(section.items[:shown])
+        else:
+            reg.rollback(section_mark)  # header-only tags (e.g. its component) must go too
+            note = [f"({_count(dropped, section.unit)} omitted to fit the size limit)"]
+            if fits(blocks + [note]):
+                blocks.append(note)
+
+    if blocks:
+        text = _join(blocks)
+    else:
+        text = ALL_OMITTED if omitted else EMPTY_CONTEXT
+    citations = reg.citations
+    nodes, edges = _build_path(topic, shown_items, citations)
+    return AssembledContext(text=text, citations=citations, nodes=nodes, edges=edges, omitted=omitted)
+
+
+# --- Traversal path -----------------------------------------------------------------
+
+class _PathBuilder:
+    """Collects nodes/edges, only for entities that are cited (i.e. visible in the text)."""
+
+    def __init__(self, topic: str | None, citations: dict[str, Citation]) -> None:
+        self._cited = {(c.kind, c.ref_id): c for c in citations.values()}
+        self._topic = topic or "search topic"
+        self.nodes: dict[str, PathNode] = {}
+        self.edges: dict[tuple[str, str, str], PathEdge] = {}
+
+    def _node(self, kind: str, ref_id: str) -> str | None:
+        """Add the node if it is visible; return its id, or None if it is not."""
+        if kind == "topic":
+            node_id = f"topic:{self._topic}"
+            self.nodes.setdefault(node_id, PathNode(id=node_id, kind="topic", label=self._topic))
+            return node_id
+        citation = self._cited.get((kind, ref_id))
+        if citation is None:
+            return None
+        self.nodes.setdefault(ref_id, PathNode(id=ref_id, kind=kind, label=citation.title))
+        return ref_id
+
+    def edge(self, source: tuple[str, str], type_: str, target: tuple[str, str], **properties: Any) -> None:
+        """Add source -type-> target if both ends are visible. Duplicate edges keep the first properties."""
+        if not (self._cited_or_topic(source) and self._cited_or_topic(target)):
+            return
+        src, dst = self._node(*source), self._node(*target)
+        self.edges.setdefault((src, dst, type_), PathEdge(source=src, target=dst, type=type_, properties=properties))
+
+    def review(self, reviewer_id: str, pr_key: str, state: str) -> None:
+        """REVIEWED edges collect every review state instead of keeping only the first."""
+        self.edge(("contributor", reviewer_id), "REVIEWED", ("pr", pr_key), states=[])
+        edge = self.edges.get((reviewer_id, pr_key, "REVIEWED"))
+        if edge is not None:
+            edge.properties["states"].append(state)
+
+    def _cited_or_topic(self, end: tuple[str, str]) -> bool:
+        return end[0] == "topic" or end in self._cited
+
+
+def _build_path(
+    topic: str | None, shown: dict[str, list[Any]], citations: dict[str, Citation]
+) -> tuple[list[PathNode], list[PathEdge]]:
+    """Build the graph-explorer path from the items that were actually shown to the LLM."""
+    path = _PathBuilder(topic, citations)
+    TOPIC = ("topic", "")
+
+    for p in shown.get("profile", []):
+        person = ("contributor", p.contributor.contributor_id)
+        for row in p.top_components:
+            path.edge(person, "EXPERT_IN", ("component", row.component_key),
+                      score=row.score, commit_count=row.commit_count, review_count=row.review_count)
+        for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
+            path.edge(person, "AUTHORED", ("commit", c.sha))
+
+    for row in shown.get("experts", []):
+        path.edge(("contributor", row.contributor.contributor_id), "EXPERT_IN", ("component", row.component_key),
+                  score=row.score, commit_count=row.commit_count, review_count=row.review_count)
+
+    for row in shown.get("contributors", []):
+        path.edge(("contributor", row.contributor.contributor_id), "CONTRIBUTED_TO", ("component", row.component_key),
+                  commit_count=row.commit_count, review_count=row.review_count)
+
+    for pr in shown.get("pull_requests", []):
+        node = ("pr", pr.pr_key)
+        path.edge(TOPIC, "MATCHED", node, similarity=round(pr.similarity, 2))
+        path.edge(("contributor", pr.author.contributor_id), "OPENED", node)
+        for review in pr.reviewers:
+            path.review(review.contributor_id, pr.pr_key, review.state)
+        for sha in pr.commit_shas:
+            path.edge(node, "INCLUDES", ("commit", sha))  # only if that commit is shown too
+        for key in pr.component_keys:
+            path.edge(node, "TOUCHES", ("component", key))
+
+    for c in shown.get("commits", []):
+        node = ("commit", c.sha)
+        path.edge(TOPIC, "MATCHED", node, similarity=round(c.similarity, 2))
+        path.edge(("contributor", c.author.contributor_id), "AUTHORED", node)
+        for key in c.component_keys:
+            path.edge(node, "TOUCHES", ("component", key))
+        for key in c.file_keys:
+            path.edge(node, "MODIFIES", ("file", key))  # only the files that were listed
+
+    return list(path.nodes.values()), list(path.edges.values())

@@ -1,0 +1,122 @@
+import re
+
+import pytest
+
+from app.llm.context import ALL_OMITTED, EMPTY_CONTEXT, TAG_PATTERN, assemble_context
+from retrieval.models import QueryError, QueryResult
+from retrieval.traversal import get_component_contributors, get_contributor_activity, get_experts_for_component
+from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic
+
+
+def _caching_inputs():
+    return dict(
+        topic="caching logic",
+        experts=get_experts_for_component("cache"),
+        pr_hits=search_prs_by_topic("caching logic"),
+        commit_hits=search_commits_by_topic("caching logic"),
+    )
+
+
+def _tags_in(text):
+    return set(re.findall(rf"\[({TAG_PATTERN})\]", text))
+
+
+def _everything():
+    return dict(
+        topic="cache",
+        profile=get_contributor_activity("sam"),
+        experts=get_experts_for_component("cache") + get_experts_for_component("api"),
+        contributors=get_component_contributors("storage"),
+        pr_hits=search_prs_by_topic("cache"),
+        commit_hits=search_commits_by_topic("cache"),
+        cypher=QueryResult(ok=True, query="MATCH ...", columns=["n"], rows=[{"n": i} for i in range(5)]),
+    )
+
+
+# --- Full context -------------------------------------------------------------------
+
+def test_sections_appear_in_priority_order():
+    text = assemble_context(**_everything()).text
+    headers = [line for line in text.splitlines() if line.startswith("## ")]
+    # Sam's profile is rendered first and lists api before cache, so api gets Component1.
+    assert headers == [
+        "## Contributor profile",
+        "## Experts on [Component2] cache",
+        "## Experts on [Component1] api",
+        "## Contributors to [Component3] storage",
+        '## Pull requests matching "cache"',
+        '## Commits matching "cache"',
+        "## Query results",
+    ]
+
+
+def test_tags_in_text_and_lookup_table_match_exactly():
+    ctx = assemble_context(**_everything())
+    assert _tags_in(ctx.text) == set(ctx.citations)
+    assert ctx.omitted == {}
+
+
+def test_output_is_deterministic():
+    assert assemble_context(**_caching_inputs()) == assemble_context(**_caching_inputs())
+
+
+# --- Size limit -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("max_chars", [150, 300, 500, 800, 1200])
+def test_text_never_exceeds_limit_and_tags_stay_consistent(max_chars):
+    ctx = assemble_context(**_everything(), max_chars=max_chars)
+    assert len(ctx.text) <= max_chars
+    assert _tags_in(ctx.text) == set(ctx.citations)  # cut items left no tags behind
+
+
+def test_cut_items_are_counted_and_noted():
+    full = assemble_context(**_caching_inputs())
+    ctx = assemble_context(**_caching_inputs(), max_chars=len(full.text) - 50)
+    assert ctx.omitted == {"commits": 1}
+    assert ctx.text.endswith("  (+1 more commit omitted to fit the size limit)")
+    assert len(ctx.text) <= len(full.text) - 50
+
+
+def test_higher_priority_sections_survive():
+    ctx = assemble_context(**_caching_inputs(), max_chars=400)
+    assert "## Experts on [Component1] cache" in ctx.text
+    assert "[Commit" not in ctx.text
+    assert ctx.omitted.get("commits") == 3
+
+
+def test_fully_dropped_section_leaves_no_header_and_no_header_tags():
+    # Experts fit; the storage contributors section is too big, so its component tag must vanish.
+    experts = get_experts_for_component("cache")
+    small = assemble_context(experts=experts)
+    ctx = assemble_context(experts=experts, contributors=get_component_contributors("storage"),
+                           max_chars=len(small.text) + 40)
+    assert "Contributors to" not in ctx.text
+    assert all(c.ref_id != "acme/shop:storage" for c in ctx.citations.values())
+    assert ctx.omitted == {"contributors": 1}
+
+
+def test_nothing_fits():
+    ctx = assemble_context(**_caching_inputs(), max_chars=10)
+    assert ctx.text == ALL_OMITTED
+    assert ctx.citations == {}
+    assert sum(ctx.omitted.values()) == 2 + 1 + 3  # experts + PR + commits
+
+
+# --- Edge cases ---------------------------------------------------------------------
+
+def test_empty_input():
+    ctx = assemble_context()
+    assert ctx.text == EMPTY_CONTEXT
+    assert ctx.citations == {} and ctx.omitted == {}
+
+
+def test_failed_query_is_reported_not_treated_as_data():
+    failed = QueryResult(ok=False, query="MATC", error=QueryError(kind="syntax", message="Invalid input 'MATC'"))
+    ctx = assemble_context(cypher=failed)
+    assert ctx.text == "## Query results\nQuery failed (syntax): Invalid input 'MATC'"
+    assert ctx.citations == {}
+
+
+def test_query_with_no_rows():
+    ctx = assemble_context(cypher=QueryResult(ok=True, query="MATCH ..."))
+    assert "Query returned no rows." in ctx.text
