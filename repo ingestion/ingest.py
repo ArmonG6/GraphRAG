@@ -39,8 +39,8 @@ from pydriller.domain.commit import ModificationType
 # ---------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------
-OWNER = "ishepard"
-REPO = "pydriller"
+OWNER = "presmihaylov"
+REPO = "todocheck"
 
 # Set both to None for all time.
 SINCE = None # dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc)
