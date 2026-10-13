@@ -1,6 +1,18 @@
-# pip install pandas
-# pip install pydriller
-
+# pip install pandas pydriller psycopg2-binary requests
+#
+# Populates the rag_db tables defined in schema.sql from a GitHub repo.
+#
+# PyDriller supplies commits, parents, files and patches from a local clone.
+# It has no GitHub ids, so the GitHub REST API supplies the users,
+# repository metadata, contributors and commit -> author account links.
+#
+# Run:
+#   export GITHUB_TOKEN=ghp_...      # optional but strongly recommended (5000 req/hr vs 60)
+#   export PGPASSWORD=...            # or rely on ~/.pgpass
+#   python ingest.py
+#
+# Safe to re-run: every insert is an upsert, and llm_data is never overwritten.
+#
 # citing pydriller:
 # @inproceedings{Spadini2018,
 #   address = {New York, New York, USA},
@@ -16,63 +28,292 @@
 #   year = {2018}
 # }
 
+import os
 import datetime as dt
-import pandas as pd
+
+import psycopg2
+import requests
 from pydriller import Repository
+from pydriller.domain.commit import ModificationType
 
-repo_url = "https://github.com/ishepard/pydriller.git"
+# ---------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------
+OWNER = "ishepard"
+REPO = "pydriller"
 
-def all_time():
-    # time is not constrained between dates
-    return None, None
+# Set both to None for all time.
+SINCE = None # dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc)
+TO = None
 
-def between(since: dt.datetime, to: dt.datetime | None = None):
-    return since, to
+DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
 
-qsince, qto = between(dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc), None)
-# or: qsince, qto = all_time()
-commit_data = []
-modified_files = 0
-PADDINGTEXT, PADDINGCOUNT = "=", 60*2 # should be an even number as we will be splitting it.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+API = "https://api.github.com"
 
-print("Starting Git data ingestion...")
-print(f"Finding commits within datetime range: since:{qsince} to:{qto}")
-
-# 3. Ingest and traverse commits
-# PyDriller automatically manages cloning and cleanup for remote URLs
-for commit in Repository('https://github.com/ishepard/pydriller', since=qsince, to=qto).traverse_commits():
-    
-    date_string = commit.committer_date.strftime("%Y-%M-%D %H:%M:%S")
-    header = "Commit@"+date_string
-    headerpaddingcount = max(0, PADDINGCOUNT-len(header)) # the amount of PADDINGTEXTS that remain after header replaces
-    print((PADDINGTEXT*(headerpaddingcount//2))+header+(PADDINGTEXT*(headerpaddingcount//2))) # centered
-    print("msg.splitlines()[0] (first line of msg):")
-    print(commit.msg.splitlines()[0])
-    print(PADDINGTEXT*PADDINGCOUNT)
-    print("modifiedfiles:")
-    for f in commit.modified_files:
-        print(f.filename, "has changed")
-        # commit_data.append({
-        #     "filename": f.filename,
-        #     "change_type": f.change_type.name,
-        #     "added_lines": f.added_lines,
-        #     "deleted_lines": f.deleted_lines,
-        # })
-        modified_files += 1
-    if modified_files==0 : print("No changed files.")
-    print(PADDINGTEXT*PADDINGCOUNT)
-    print()
-    print()
+STATUS_MAP = {
+    ModificationType.ADD: "added",
+    ModificationType.DELETE: "removed",
+    ModificationType.MODIFY: "modified",
+    ModificationType.RENAME: "renamed",
+    ModificationType.COPY: "copied",
+    ModificationType.UNKNOWN: "changed",
+}
 
 
-    commit_data.append({
-        "hash": commit.hash,
-        "author": commit.author.name,
-        "committer_date": commit.committer_date,
-        "message": commit.msg,
-    })
+# ---------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------
+def clean(s):
+    """Postgres TEXT cannot hold NUL bytes."""
+    return s.replace("\x00", "") if isinstance(s, str) else s
 
-df = pd.DataFrame(commit_data)
-df.to_csv("github_ingested_data.csv", index=False)
 
-print(f"Ingestion complete! Ingested {(modified_files)} file-level modifications.")
+def gh_get(path, params=None):
+    headers = {"Accept": "application/vnd.github+json"}
+    if GITHUB_TOKEN:
+        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    r = requests.get(f"{API}{path}", headers=headers, params=params, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def gh_paginate(path, params=None, max_pages=1000):
+    params = dict(params or {})
+    params["per_page"] = 100
+    for page in range(1, max_pages + 1):
+        params["page"] = page
+        items = gh_get(path, params)
+        if not items:
+            return
+        yield from items
+        if len(items) < 100:
+            return
+
+
+def upsert_user(cur, u):
+    """u is a GitHub API user dict (at minimum id, login)."""
+    cur.execute(
+        """
+        INSERT INTO users (id, login, name, type, company, location, bio,
+                           public_repos, followers, avatar_url, html_url, created_at)
+        VALUES (%(id)s, %(login)s, %(name)s, %(type)s, %(company)s, %(location)s,
+                %(bio)s, %(public_repos)s, %(followers)s, %(avatar_url)s,
+                %(html_url)s, %(created_at)s)
+        ON CONFLICT (id) DO UPDATE SET
+            login        = EXCLUDED.login,
+            name         = COALESCE(EXCLUDED.name, users.name),
+            type         = EXCLUDED.type,
+            company      = COALESCE(EXCLUDED.company, users.company),
+            location     = COALESCE(EXCLUDED.location, users.location),
+            bio          = COALESCE(EXCLUDED.bio, users.bio),
+            public_repos = COALESCE(EXCLUDED.public_repos, users.public_repos),
+            followers    = COALESCE(EXCLUDED.followers, users.followers),
+            avatar_url   = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
+            html_url     = COALESCE(EXCLUDED.html_url, users.html_url),
+            created_at   = COALESCE(EXCLUDED.created_at, users.created_at)
+        """,
+        {
+            "id": u["id"],
+            "login": u["login"],
+            "name": u.get("name"),
+            "type": u.get("type") or "User",
+            "company": u.get("company"),
+            "location": u.get("location"),
+            "bio": u.get("bio"),
+            "public_repos": u.get("public_repos"),
+            "followers": u.get("followers"),
+            "avatar_url": u.get("avatar_url"),
+            "html_url": u.get("html_url"),
+            "created_at": u.get("created_at"),
+        },
+    )
+
+
+# ---------------------------------------------------------------------
+# Ingestion steps
+# ---------------------------------------------------------------------
+def ingest_repository(cur):
+    repo = gh_get(f"/repos/{OWNER}/{REPO}")
+
+    # Owner: the repo payload has a trimmed user; fetch the full profile.
+    owner = gh_get(f"/users/{repo['owner']['login']}")
+    upsert_user(cur, owner)
+
+    cur.execute(
+        """
+        INSERT INTO repositories (id, owner_id, name, full_name, description, language,
+                                  topics, fork, archived, stargazers_count, forks_count,
+                                  html_url, created_at, pushed_at)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        ON CONFLICT (id) DO UPDATE SET
+            owner_id = EXCLUDED.owner_id, name = EXCLUDED.name,
+            full_name = EXCLUDED.full_name, description = EXCLUDED.description,
+            language = EXCLUDED.language, topics = EXCLUDED.topics,
+            fork = EXCLUDED.fork, archived = EXCLUDED.archived,
+            stargazers_count = EXCLUDED.stargazers_count,
+            forks_count = EXCLUDED.forks_count, html_url = EXCLUDED.html_url,
+            created_at = EXCLUDED.created_at, pushed_at = EXCLUDED.pushed_at
+        """,
+        (
+            repo["id"], owner["id"], repo["name"], repo["full_name"],
+            repo.get("description"), repo.get("language"), repo.get("topics") or [],
+            repo["fork"], repo["archived"], repo.get("stargazers_count"),
+            repo.get("forks_count"), repo.get("html_url"),
+            repo.get("created_at"), repo.get("pushed_at"),
+        ),
+    )
+    return repo["id"], repo["html_url"]
+
+
+def ingest_contributors(cur, repo_id):
+    n = 0
+    for c in gh_paginate(f"/repos/{OWNER}/{REPO}/contributors"):
+        if "id" not in c:  # anonymous contributors have no account
+            continue
+        upsert_user(cur, c)
+        cur.execute(
+            """
+            INSERT INTO repository_contributors (repository_id, user_id, contributions)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (repository_id, user_id)
+            DO UPDATE SET contributions = EXCLUDED.contributions
+            """,
+            (repo_id, c["id"], c["contributions"]),
+        )
+        n += 1
+    return n
+
+
+def fetch_sha_to_author(cur):
+    """
+    Map commit sha -> GitHub user id using the list-commits endpoint
+    (100 commits per request, much cheaper than one call per commit).
+    'author' is null when the commit email isn't linked to an account.
+    """
+    params = {}
+    if SINCE:
+        params["since"] = SINCE.isoformat()
+    if TO:
+        params["until"] = TO.isoformat()
+
+    mapping = {}
+    for c in gh_paginate(f"/repos/{OWNER}/{REPO}/commits", params):
+        author = c.get("author")
+        if author and author.get("id"):
+            upsert_user(cur, author)
+            mapping[c["sha"]] = author["id"]
+    return mapping
+
+
+def ingest_commits(cur, repo_id, repo_html_url, sha_to_author):
+    n_commits = 0
+    n_file_mods = 0
+
+    repo_iter = Repository(
+        f"https://github.com/{OWNER}/{REPO}", since=SINCE, to=TO
+    ).traverse_commits()
+
+    for commit in repo_iter:
+        cur.execute(
+            """
+            INSERT INTO commits (repository_id, sha, message, author_id, author_name,
+                                 author_email, committed_at, additions, deletions, html_url)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (repository_id, sha) DO UPDATE SET
+                message = EXCLUDED.message,
+                author_id = COALESCE(EXCLUDED.author_id, commits.author_id),
+                author_name = EXCLUDED.author_name,
+                author_email = EXCLUDED.author_email,
+                committed_at = EXCLUDED.committed_at,
+                additions = EXCLUDED.additions,
+                deletions = EXCLUDED.deletions,
+                html_url = EXCLUDED.html_url
+            RETURNING id
+            """,
+            (
+                repo_id, commit.hash, clean(commit.msg),
+                sha_to_author.get(commit.hash),
+                clean(commit.author.name), clean(commit.author.email),
+                commit.committer_date, commit.insertions, commit.deletions,
+                f"{repo_html_url}/commit/{commit.hash}",
+            ),
+        )
+        commit_id = cur.fetchone()[0]
+
+        for pos, parent_sha in enumerate(commit.parents):
+            cur.execute(
+                """
+                INSERT INTO commit_parents (commit_id, parent_sha, position)
+                VALUES (%s,%s,%s)
+                ON CONFLICT (commit_id, parent_sha) DO UPDATE SET position = EXCLUDED.position
+                """,
+                (commit_id, parent_sha, pos),
+            )
+
+        for mf in commit.modified_files:
+            path = mf.new_path or mf.old_path  # deleted files have no new_path
+            if path is None:
+                continue
+            cur.execute(
+                """
+                INSERT INTO files (repository_id, path) VALUES (%s,%s)
+                ON CONFLICT (repository_id, path) DO UPDATE SET path = EXCLUDED.path
+                RETURNING id
+                """,
+                (repo_id, clean(path)),
+            )
+            file_id = cur.fetchone()[0]
+
+            prev = mf.old_path if mf.change_type == ModificationType.RENAME else None
+            cur.execute(
+                """
+                INSERT INTO commit_files (commit_id, file_id, status, additions,
+                                          deletions, previous_filename, patch)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (commit_id, file_id) DO UPDATE SET
+                    status = EXCLUDED.status, additions = EXCLUDED.additions,
+                    deletions = EXCLUDED.deletions,
+                    previous_filename = EXCLUDED.previous_filename,
+                    patch = EXCLUDED.patch
+                """,
+                (
+                    commit_id, file_id, STATUS_MAP.get(mf.change_type, "changed"),
+                    mf.added_lines, mf.deleted_lines, clean(prev), clean(mf.diff),
+                ),
+            )
+            n_file_mods += 1
+
+        n_commits += 1
+        if n_commits % 25 == 0:
+            print(f"  ...{n_commits} commits")
+
+    return n_commits, n_file_mods
+
+
+# ---------------------------------------------------------------------
+def main():
+    print(f"Ingesting {OWNER}/{REPO}  since={SINCE}  to={TO}")
+    if not GITHUB_TOKEN:
+        print("Warning: no GITHUB_TOKEN set; limited to 60 GitHub API requests/hour.")
+
+    conn = psycopg2.connect(**DB)
+    try:
+        with conn, conn.cursor() as cur:  # one transaction: all or nothing
+            repo_id, repo_url = ingest_repository(cur)
+            print(f"Repository id {repo_id} stored")
+
+            n = ingest_contributors(cur, repo_id)
+            print(f"{n} contributors stored")
+
+            sha_to_author = fetch_sha_to_author(cur)
+            print(f"{len(sha_to_author)} commits linked to GitHub accounts")
+
+            n_commits, n_mods = ingest_commits(cur, repo_id, repo_url, sha_to_author)
+            print(f"Done: {n_commits} commits, {n_mods} file-level modifications")
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
