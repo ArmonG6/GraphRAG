@@ -1,7 +1,256 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { askQuestion } from "./api/client";
+import { splitAnswer } from "./api/citations";
+import type { ChatResponse, ChatTurn, Citation } from "./api/types";
+import Graph from "./Graph";
+
+type Message =
+  | { id: number; role: "user"; text: string }
+  | { id: number; role: "assistant"; response: ChatResponse }
+  | { id: number; role: "error"; text: string };
+
+const SUGGESTIONS = ["What did Ada work on?", "Who is the expert on billing?", "Which PR added retries?"];
+
+let nextId = 0;
+
 export default function App() {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const requestRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  // Called while an answer types out, so the newest text stays in view.
+  function scrollToBottom() {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+  }
+
+  async function send(question: string) {
+    question = question.trim();
+    if (!question || loading) return;
+
+    const history: ChatTurn[] = messages.flatMap((m): ChatTurn[] =>
+      m.role === "user"
+        ? [{ role: "user", content: m.text }]
+        : m.role === "assistant"
+          ? [{ role: "assistant", content: m.response.answer }]
+          : [],
+    );
+
+    setMessages((prev) => [...prev, { id: nextId++, role: "user", text: question }]);
+    setInput("");
+    setLoading(true);
+    const controller = new AbortController();
+    requestRef.current = controller;
+    try {
+      const response = await askQuestion({ question, history }, controller.signal);
+      setMessages((prev) => [...prev, { id: nextId++, role: "assistant", response }]);
+    } catch (err) {
+      if (controller.signal.aborted) return; // cancelled by "New chat"
+      const text = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => [...prev, { id: nextId++, role: "error", text }]);
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  function newChat() {
+    requestRef.current?.abort();
+    requestRef.current = null;
+    setMessages([]);
+    setInput("");
+    setLoading(false);
+  }
+
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    send(input);
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send(input);
+    }
+  }
+
   return (
-    <main>
-      <h1>GraphRAG</h1>
-    </main>
+    <div className="app">
+      <header className="header">
+        <div className="logo">CGI</div>
+        <div>
+          <h1>Contribution Intelligence</h1>
+          <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>
+        </div>
+        <button className="new-chat" onClick={newChat} disabled={messages.length === 0 && !loading}>
+          <span aria-hidden>+</span> New chat
+        </button>
+      </header>
+
+      <div className="messages">
+        <div className="messages-inner">
+          {messages.length === 0 && (
+            <div className="empty">
+              <h2>What do you want to know?</h2>
+              <p>Every answer links back to the commits, PRs and people behind it.</p>
+              <div className="suggestions">
+                {SUGGESTIONS.map((s) => (
+                  <button key={s} className="suggestion" onClick={() => send(s)}>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {messages.map((m) =>
+            m.role === "user" ? (
+              <div key={m.id} className="message user">
+                <div className="bubble">{m.text}</div>
+              </div>
+            ) : m.role === "error" ? (
+              <div key={m.id} className="message assistant error">
+                <div className="bubble">{m.text}</div>
+              </div>
+            ) : (
+              <AssistantMessage key={m.id} response={m.response} onGrow={scrollToBottom} />
+            ),
+          )}
+
+          {loading && (
+            <div className="message assistant">
+              <div className="bubble">
+                <span className="typing" aria-label="Thinking">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </div>
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+      </div>
+
+      <div className="composer">
+        <form onSubmit={onSubmit}>
+          <textarea
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Ask about contributors, commits or components…"
+          />
+          <button className="send" disabled={loading || !input.trim()}>
+            Send
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+type Token = { type: "text"; text: string } | { type: "citation"; citation: Citation };
+
+const TOKENS_PER_TICK = 2;
+const TICK_MS = 35;
+
+function prefersReducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
+function AssistantMessage({ response, onGrow }: { response: ChatResponse; onGrow: () => void }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const omitted = Object.entries(response.omitted);
+
+  // Words and whitespace become separate tokens; citations stay whole.
+  const tokens = useMemo<Token[]>(
+    () =>
+      splitAnswer(response.answer, response.citations).flatMap((part): Token[] =>
+        part.type === "text"
+          ? part.text
+              .split(/(\s+)/)
+              .filter(Boolean)
+              .map((text) => ({ type: "text", text }))
+          : [part],
+      ),
+    [response],
+  );
+
+  // Typewriter: reveal a couple of tokens per tick until the answer is complete.
+  const [shown, setShown] = useState(() => (prefersReducedMotion() ? tokens.length : 0));
+  const done = shown >= tokens.length;
+
+  useEffect(() => {
+    if (done) return;
+    const timer = setTimeout(() => setShown((n) => n + TOKENS_PER_TICK), TICK_MS);
+    return () => clearTimeout(timer);
+  }, [shown, done]);
+
+  useEffect(() => {
+    onGrow();
+  }, [shown, done, onGrow]);
+
+  const citationsById = useMemo(
+    () => new Map(Object.values(response.citations).map((c) => [c.ref_id, c])),
+    [response],
+  );
+  const selectedNode = response.nodes.find((n) => n.id === selectedId);
+  const selectedCitation = selectedId ? citationsById.get(selectedId) : undefined;
+
+  function toggle(id: string) {
+    setSelectedId((current) => (current === id ? null : id));
+  }
+
+  return (
+    <div className="message assistant">
+      <div className="bubble">
+        <p className="answer">
+          {tokens.slice(0, shown).map((token, i) =>
+            token.type === "text" ? (
+              <span key={i}>{token.text}</span>
+            ) : (
+              <button
+                key={i}
+                className={`chip${selectedId === token.citation.ref_id ? " active" : ""}`}
+                onClick={() => toggle(token.citation.ref_id)}
+                title={token.citation.ref_id}
+              >
+                {token.citation.title}
+              </button>
+            ),
+          )}
+          {!done && <span className="caret" aria-hidden />}
+        </p>
+
+        {done && (
+          <div className="reveal">
+            {selectedId && (
+              <dl className="detail">
+                <dt>{selectedCitation?.kind ?? selectedNode?.kind}</dt>
+                <dd>{selectedCitation?.title ?? selectedNode?.label}</dd>
+                <dt>ID</dt>
+                <dd>{selectedId}</dd>
+              </dl>
+            )}
+
+            <Graph nodes={response.nodes} edges={response.edges} selectedId={selectedId} onSelect={setSelectedId} />
+
+            {omitted.length > 0 && (
+              <div className="meta">
+                Some results were left out for length: {omitted.map(([k, n]) => `${n} ${k}`).join(", ")}.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
