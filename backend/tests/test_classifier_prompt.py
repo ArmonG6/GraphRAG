@@ -1,0 +1,58 @@
+from collections import Counter
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from app.llm.prompts.classifier import CLASSIFIER_PROMPT, EXAMPLES
+from app.llm.schemas import QueryPlan
+
+
+def _render(question="Who knows the caching logic?"):
+    return CLASSIFIER_PROMPT.invoke({"question": question}).to_messages()
+
+
+def test_only_variable_is_the_question():
+    assert CLASSIFIER_PROMPT.input_variables == ["question"]
+
+
+def test_structure_is_system_then_examples_then_question():
+    messages = _render("Who touched the storage folder?")
+    assert isinstance(messages[0], SystemMessage)
+    assert isinstance(messages[-1], HumanMessage)
+    assert messages[-1].content == "Who touched the storage folder?"
+    pairs = messages[1:-1]
+    assert len(pairs) == 2 * len(EXAMPLES)
+    assert all(isinstance(m, HumanMessage) for m in pairs[0::2])
+    assert all(isinstance(m, AIMessage) for m in pairs[1::2])
+
+
+def test_question_with_braces_is_inserted_literally():
+    assert _render("What does {this} mean?")[-1].content == "What does {this} mean?"
+
+
+def test_every_type_has_at_least_three_examples():
+    counts = Counter(plan.type for _, plan in EXAMPLES)
+    assert all(counts[t] >= 3 for t in ("structural", "topical", "unsupported"))
+
+
+def test_example_answers_are_valid_query_plans():
+    messages = _render()
+    for (question, plan), human, ai in zip(EXAMPLES, messages[1:-1:2], messages[2:-1:2]):
+        assert human.content == question
+        assert QueryPlan.model_validate_json(ai.content) == plan
+
+
+def test_examples_omit_empty_fields():
+    ai = _render()[2]  # first example answer
+    assert "null" not in ai.content
+
+
+def test_component_versus_topic_boundary_is_taught():
+    plans = dict(EXAMPLES)
+    assert plans["Who is the expert on the cache component?"].type == "structural"
+    assert plans["Who knows the caching logic?"].type == "topical"
+    assert "caching logic" in _render()[0].content
+
+
+def test_judging_people_is_unsupported():
+    assert dict(EXAMPLES)["Who is the worst developer on the team?"].type == "unsupported"
+    assert "Never judge or rank people" in _render()[0].content
