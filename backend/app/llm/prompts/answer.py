@@ -1,0 +1,144 @@
+"""Answer a question from the assembled context: the prompt and the citation check.
+
+Structure: system rules, one worked example (context + question -> ideal tagged
+answer), then the real context and question. The context is filled in as a
+template value, so braces inside it (e.g. JSON query rows) are passed through
+literally.
+"""
+
+import logging
+import re
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.prompts import ChatPromptTemplate
+
+from app.llm.context import TAG_PREFIX, AssembledContext, Citation
+from app.llm.schemas import AnswerResult
+
+log = logging.getLogger(__name__)
+
+NO_DATA_ANSWER = "I couldn't find anything in the repository data to answer that."
+FAILED_ANSWER = "Sorry, I couldn't generate an answer right now. Please try again."
+
+SYSTEM_PROMPT = """\
+You answer questions about one software repository's contributors and code, \
+using only the context you are given. The context lists facts from a graph of \
+contributors, commits, pull requests, files and components. Every fact carries \
+a tag in square brackets, such as [Contributor1], [Commit2] or [PR1].
+
+Rules:
+- Use only facts from the context. Do not use outside knowledge about the \
+repository or its people.
+- After each claim, cite the tag or tags that support it, copied exactly as \
+written, e.g. [Contributor1]. Only cite tags that appear in the context.
+- Never mention a person, commit, pull request, file or component that is not \
+in the context.
+- If the context does not answer the question, say so plainly. Do not guess.
+- If the context notes that a name matched several people, mention that.
+- If the context notes that results were omitted, you may say more exist.
+- Describe what people did and how their activity compares. Never judge or rank \
+their worth, skill or performance. Saying someone has the highest expertise \
+score is fine.
+- Do not present bots as experts.
+- Refer to people by name. Do not assume anyone's pronouns or gender.
+- Be concise: a few sentences or a short list. Name people, components and files \
+in words and add the tags, rather than writing tags alone."""
+
+USER_TEMPLATE = "Context:\n{context}\n\nQuestion: {question}"
+
+EXAMPLE_CONTEXT = """\
+## Experts on [Component1] cache
+- [Contributor1] Ada Park: score 0.92 · 3 commits · 359 lines · 0 reviews · last active 2026-09-02
+- [Contributor2] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 reviews · last active 2026-08-11
+
+## Commits matching "caching logic"
+- [Commit1] fc8091d by [Contributor1] Ada Park, 2026-08-03 (similarity 0.91) → [Component1] cache
+  summary: Introduces an in-memory LRU cache in front of the product database.
+  files: [File1] cache/lru.py"""
+
+EXAMPLE_QUESTION = "Who knows the caching logic?"
+
+EXAMPLE_ANSWER = (
+    "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score "
+    "on the cache component [Component1] (0.92) and the commit that added the in-memory LRU "
+    "cache in cache/lru.py [Commit1] [File1]. Sam Lee [Contributor2] also knows it from "
+    "reviewing cache changes (2 reviews, no commits)."
+)
+
+ANSWER_PROMPT = ChatPromptTemplate.from_messages([
+    SystemMessage(content=SYSTEM_PROMPT),
+    HumanMessage(content=USER_TEMPLATE.format(context=EXAMPLE_CONTEXT, question=EXAMPLE_QUESTION)),
+    AIMessage(content=EXAMPLE_ANSWER),
+    ("human", USER_TEMPLATE),
+])
+
+
+# --- Citation check -------------------------------------------------------------------
+
+_BRACKETS_RE = re.compile(r"\[([^\[\]]+)\]")       # text inside each [...]
+_PART_SPLIT_RE = re.compile(r"[,;\s]+")            # "[Contributor1, Commit2]" -> two parts
+_TAG_SHAPE_RE = re.compile(r"([A-Za-z]+)(\d+)")    # prefix + number
+_PREFIX_BY_LOWER = {prefix.lower(): prefix for prefix in TAG_PREFIX.values()}
+
+
+def _as_tag(part: str) -> str | None:
+    """'contributor1' -> 'Contributor1'; 'bot' or 'cache/lru.py' -> None (not a tag)."""
+    match = _TAG_SHAPE_RE.fullmatch(part)
+    if match is None:
+        return None
+    prefix = _PREFIX_BY_LOWER.get(match.group(1).lower())
+    return f"{prefix}{match.group(2)}" if prefix else None
+
+
+def check_citations(text: str, citations: dict[str, Citation]) -> tuple[list[Citation], list[str]]:
+    """Find the tags cited in `text` and sort them into real and made-up.
+
+    `citations` is the lookup table built by context assembly for this question.
+    Returns (valid citations, invalid tags), each without duplicates, in order of
+    first appearance. Handles several tags in one bracket ("[Contributor1, Commit2]")
+    and wrong capitalization ("[contributor1]"). Brackets that are not tag-shaped,
+    like the "[bot]" in "dependabot[bot]", are ignored.
+    """
+    valid: dict[str, Citation] = {}
+    invalid: dict[str, None] = {}  # dict as an ordered set
+    for bracket in _BRACKETS_RE.findall(text):
+        for part in _PART_SPLIT_RE.split(bracket.strip()):
+            tag = _as_tag(part)
+            if tag is None:
+                continue
+            if tag in citations:
+                valid.setdefault(tag, citations[tag])
+            else:
+                invalid.setdefault(tag, None)
+    return list(valid.values()), list(invalid)
+
+
+# --- Answer generation ----------------------------------------------------------------
+
+def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel) -> AnswerResult:
+    """Answer `question` from `context` and check the answer's citations. Never raises.
+
+    - Context with nothing to cite (no data, everything cut, failed or empty query):
+      the LLM is not called; returns NO_DATA_ANSWER.
+    - LLM failure or empty reply: logged; returns FAILED_ANSWER.
+    - Otherwise: the LLM's answer with valid citations and any invalid (made-up) tags.
+    The graph-explorer path from context assembly is always passed through.
+    """
+    path = {"nodes": context.nodes, "edges": context.edges}
+    if not context.citations:
+        return AnswerResult(text=NO_DATA_ANSWER, **path)
+
+    try:
+        reply = (ANSWER_PROMPT | llm).invoke({"context": context.text, "question": question.strip()})
+        text = str(reply.content).strip()
+        if not text:
+            raise ValueError("LLM returned an empty answer")
+    except Exception:  # noqa: BLE001 -- any LLM failure becomes a polite apology
+        log.warning("Answer generation failed for question %r", question, exc_info=True)
+        return AnswerResult(text=FAILED_ANSWER, **path)
+
+    valid, invalid = check_citations(text, context.citations)
+    if invalid:
+        log.warning("Answer cited tags that are not in the context: %s", ", ".join(invalid))
+    return AnswerResult(text=text, citations=valid, invalid_tags=invalid, **path)

@@ -1,12 +1,18 @@
-"""Structured outputs the LLM must return.
+"""Outputs of the LLM steps.
 
-With `llm.with_structured_output(Model)`, the class docstring and every field
-description are sent to the LLM as instructions, so they are written for it.
+QueryPlan is structured output the LLM returns directly: with
+`llm.with_structured_output(QueryPlan)` its docstring and field descriptions
+are sent to the LLM as instructions, so they are written for it.
+
+AnswerResult is built by our code around the LLM's free-text answer; the LLM
+never sees it.
 """
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field, model_validator
+
+from app.llm.context import Citation, PathEdge, PathNode
 
 QueryType = Literal["structural", "topical", "unsupported"]
 
@@ -46,3 +52,39 @@ class QueryPlan(BaseModel):
         "Time limit stated in the question, as written, e.g. 'last 6 months' or 'since August'. "
         "Null if the question has no time limit."
     ))
+
+
+class AnswerResult(BaseModel):
+    """The final answer to a question, with its citations checked.
+
+    `text` keeps the LLM's inline tags ([Contributor1], [Commit2], ...). Every
+    tag found in the text ends up in exactly one of `citations` (it exists in
+    the context's lookup table) or `invalid_tags` (it does not: the LLM made it up).
+    """
+
+    text: str = Field(description="The answer as written by the LLM, inline tags included.")
+    citations: list[Citation] = Field(
+        default_factory=list,
+        description="Valid tags cited in the text, in order of first appearance, each mapped to its real ID.",
+    )
+    invalid_tags: list[str] = Field(
+        default_factory=list,
+        description="Tags cited in the text that were not in the context, in order of first appearance.",
+    )
+    nodes: list[PathNode] = Field(default_factory=list, description="Graph-explorer path the LLM saw (from context assembly).")
+    edges: list[PathEdge] = Field(default_factory=list)
+
+    @computed_field
+    @property
+    def grounded(self) -> bool:
+        """True when the answer cites at least one real source and invents none."""
+        return bool(self.citations) and not self.invalid_tags
+
+    @model_validator(mode="after")
+    def _tags_are_unique_and_disjoint(self) -> "AnswerResult":
+        labels = [c.label for c in self.citations]
+        if len(labels) != len(set(labels)) or len(self.invalid_tags) != len(set(self.invalid_tags)):
+            raise ValueError("citations and invalid_tags must not contain duplicates")
+        if set(labels) & set(self.invalid_tags):
+            raise ValueError("a tag cannot be both a valid citation and invalid")
+        return self
