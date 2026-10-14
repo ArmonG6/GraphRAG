@@ -1,0 +1,514 @@
+/* Theme: white background, red primary accent; red -> purple only in the graph.
+   Change the brand colors here only. */
+:root {
+  --red: #e31937;
+  --red-dark: #b8102a;
+  --magenta: #c026d3;
+  --purple: #7c3aed;
+
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-muted: #f6f6f7;
+  --border: #e4e4e7;
+  --text: #18181b;
+  --text-muted: #6b6b75;
+  --chip-bg: #fdecee;
+  --chip-text: var(--red-dark);
+  --chip-hover: #fbd7dc;
+  --error-bg: #fdecee;
+  --error-text: var(--red-dark);
+  --focus: rgba(227, 25, 55, 0.2);
+
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+/* --- Layout --------------------------------------------------------------- */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.logo {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 0;
+  background: var(--red);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--red);
+}
+
+.header .subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 16px;
+}
+
+.messages-inner {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.new-chat {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.new-chat span {
+  font-size: 17px;
+  line-height: 1;
+  color: var(--red);
+}
+
+.new-chat:hover:not(:disabled) {
+  border-color: var(--red);
+  background: var(--surface-muted);
+}
+
+.new-chat:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* --- Empty state ---------------------------------------------------------- */
+
+.empty {
+  text-align: center;
+  margin-top: 10vh;
+}
+
+.empty h2 {
+  margin: 0 0 6px;
+  font-size: 26px;
+  color: var(--red);
+}
+
+.empty p {
+  margin: 0 0 22px;
+  color: var(--text-muted);
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.suggestion {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.suggestion:hover {
+  border-color: var(--red);
+  background: var(--surface-muted);
+}
+
+/* --- Messages ------------------------------------------------------------- */
+
+.message {
+  display: flex;
+}
+
+.message.user {
+  justify-content: flex-end;
+}
+
+.bubble {
+  max-width: 85%;
+  padding: 12px 16px;
+  border-radius: 16px;
+}
+
+.message.user .bubble {
+  background: var(--red);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+
+.message.assistant .bubble {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 4px;
+}
+
+.message.error .bubble {
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: none;
+}
+
+.answer {
+  margin: 0;
+  line-height: 1.9;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  margin: 0 1px;
+  border: none;
+  border-radius: 6px;
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.chip:hover,
+.chip.active {
+  background: var(--chip-hover);
+}
+
+.detail {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  font-size: 13px;
+}
+
+.detail dt {
+  color: var(--text-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.detail dd {
+  margin: 0 0 6px;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.meta {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.meta summary {
+  cursor: pointer;
+}
+
+.meta pre {
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  overflow-x: auto;
+  font-size: 12px;
+}
+
+.typing {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.typing span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--magenta);
+  animation: bounce 1s infinite ease-in-out;
+}
+
+.typing span:nth-child(1) {
+  background: var(--red);
+}
+
+.typing span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing span:nth-child(3) {
+  background: var(--purple);
+  animation-delay: 0.3s;
+}
+
+@keyframes bounce {
+  0%,
+  80%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.5;
+  }
+  40% {
+    transform: translateY(-5px);
+    opacity: 1;
+  }
+}
+
+/* --- Composer ------------------------------------------------------------- */
+
+.composer {
+  padding: 12px 16px 18px;
+  background: var(--bg);
+}
+
+.composer form {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.composer form:focus-within {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px var(--focus);
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  padding: 6px 8px;
+  max-height: 160px;
+}
+
+.send {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 0;
+  background: var(--red);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (max-width: 600px) {
+  .bubble {
+    max-width: 100%;
+  }
+  .header .subtitle {
+    display: none;
+  }
+}
+
+/* --- Typewriter ----------------------------------------------------------- */
+
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--red);
+  animation: blink 0.9s steps(1) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.reveal {
+  animation: fade-in 0.4s ease-out;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* --- Graph view ----------------------------------------------------------- */
+
+/* One color per node kind, stepping from red to purple. */
+.kind-contributor { --kind: #e11d48; }
+.kind-pr { --kind: #db2777; }
+.kind-commit { --kind: #c026d3; }
+.kind-file { --kind: #9333ea; }
+.kind-component { --kind: #7c3aed; }
+.kind-topic { --kind: #64748b; }
+
+.graph {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+}
+
+.graph svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.graph-node {
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.graph-node rect {
+  fill: var(--kind);
+  stroke: transparent;
+  stroke-width: 2.5;
+  transition: stroke 0.2s;
+}
+
+.graph-node:hover rect {
+  filter: brightness(1.1);
+}
+
+.graph-node.selected rect {
+  stroke: var(--text);
+}
+
+.graph-node text {
+  fill: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.graph-edge path {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  opacity: 0.55;
+  transition: opacity 0.2s, stroke 0.2s;
+}
+
+.graph-edge text {
+  fill: var(--text-muted);
+  font-size: 9.5px;
+  pointer-events: none;
+  /* Outline in the panel color so labels stay readable where lines cross them. */
+  stroke: var(--surface-muted);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  transition: opacity 0.2s;
+}
+
+.graph-edge.active path {
+  stroke: var(--red);
+  stroke-width: 2.5;
+  opacity: 1;
+}
+
+.graph-edge.active text {
+  fill: var(--red);
+  font-weight: 600;
+}
+
+.graph-node.faded,
+.graph-edge.faded {
+  opacity: 0.2;
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.graph-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--kind);
+}

@@ -1,0 +1,68 @@
+// Mirrors backend/app/llm/context.py. Keep the two in sync: if a field changes
+// there, change it here.
+
+export type CitationKind = "contributor" | "commit" | "pr" | "component" | "file" | "row";
+
+export type NodeKind = "topic" | "contributor" | "commit" | "pr" | "component" | "file";
+
+export type EdgeType =
+  | "MATCHED" // Topic -> Commit/PR (vector search hit)          {similarity}
+  | "AUTHORED" // Contributor -> Commit
+  | "OPENED" // Contributor -> PR
+  | "REVIEWED" // Contributor -> PR                               {states}
+  | "INCLUDES" // PR -> Commit
+  | "MODIFIES" // Commit -> File
+  | "TOUCHES" // Commit/PR -> Component
+  | "EXPERT_IN" // Contributor -> Component                        {score, ...}
+  | "CONTRIBUTED_TO"; // Contributor -> Component, unranked activity {commit_count, review_count}
+
+/** What a tag like [Commit1] really points to. */
+export interface Citation {
+  /** Tag without brackets, e.g. "Commit1". */
+  label: string;
+  kind: CitationKind;
+  /** Real ID: contributor_id, full SHA, pr_key ("owner/repo#N"), component_key, file_key, or row index. */
+  ref_id: string;
+  /** Short readable name, e.g. "Ada Park" or a commit message. */
+  title: string;
+}
+
+/** A node in the graph explorer. `id` is the real ID. */
+export interface PathNode {
+  id: string;
+  kind: NodeKind;
+  label: string;
+}
+
+/** A relationship in the graph explorer, between two PathNode ids. */
+export interface PathEdge {
+  source: string;
+  target: string;
+  type: EdgeType;
+  properties: Record<string, unknown>;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+// The HTTP API does not exist yet. This request/response shape is our proposal;
+// agree it with the backend team before they build POST /chat.
+
+export interface ChatRequest {
+  question: string;
+  /** Earlier turns, oldest first, for follow-up questions. */
+  history?: ChatTurn[];
+}
+
+export interface ChatResponse {
+  /** Final answer, citing facts with tags like [Commit1]. */
+  answer: string;
+  /** Tag (without brackets) -> Citation. */
+  citations: Record<string, Citation>;
+  nodes: PathNode[];
+  edges: PathEdge[];
+  /** Items cut per section to fit the size limit, e.g. {commits: 4}. */
+  omitted: Record<string, number>;
+}
