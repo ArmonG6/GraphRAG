@@ -69,5 +69,5 @@ def get_chat_model(provider: str | None = None, *, fake_responses: list[str] | N
         return FakeChatModel(responses=list(fake_responses or []))
     raise ValueError(
         f"Unknown LLM provider {provider!r}. Only 'fake' exists so far; "
-        "real providers are added in app/llm/client.py once we have an API key."
+        "real providers are added in app/llm/llm_provider.py once we have an API key."
     )

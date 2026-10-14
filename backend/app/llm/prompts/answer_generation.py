@@ -13,8 +13,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 
-from app.llm.context import TAG_PREFIX, AssembledContext, Citation
-from app.llm.schemas import AnswerResult
+from app.llm.context_assembly import TAG_PREFIX, AssembledContext, Citation
+from app.llm.llm_output_schemas import AnswerResult
 
 log = logging.getLogger(__name__)
 

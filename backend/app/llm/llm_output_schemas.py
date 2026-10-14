@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
-from app.llm.context import Citation, PathEdge, PathNode
+from app.llm.context_assembly import Citation, PathEdge, PathNode
 
 QueryType = Literal["structural", "topical", "unsupported"]
 

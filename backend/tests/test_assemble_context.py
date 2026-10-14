@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from app.llm.context import ALL_OMITTED, EMPTY_CONTEXT, TAG_PATTERN, assemble_context
+from app.llm.context_assembly import ALL_OMITTED, EMPTY_CONTEXT, TAG_PATTERN, assemble_context
 from retrieval.models import QueryError, QueryResult
 from retrieval.traversal import get_component_contributors, get_contributor_activity, get_experts_for_component
 from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic

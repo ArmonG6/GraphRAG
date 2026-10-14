@@ -1,0 +1,233 @@
+"""The question-answering pipeline, built with LangGraph.
+
+A fixed sequence of steps (not an agent): classify the question, retrieve from
+the graph along the route the classification picks, assemble the context, and
+generate a cited answer. Each step is a node that reads the shared
+PipelineState and fills in its own part of it.
+"""
+
+from collections import Counter
+from collections.abc import Callable
+from typing import TypedDict
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langgraph.graph import END, START, StateGraph
+
+from app.llm.llm_provider import FakeChatModel, get_chat_model
+from app.llm.context_assembly import AssembledContext, assemble_context
+from app.llm.prompts.answer_generation import generate_answer
+from app.llm.prompts.user_query_classifier import classify_question
+from app.llm.llm_output_schemas import AnswerResult, QueryPlan
+from retrieval import traversal, vector_search
+from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit
+
+UNSUPPORTED_ANSWER = (
+    "I can only answer questions about this repository's contributors and code, such as "
+    "who knows a part of the codebase or what someone has worked on."
+)
+NOT_YET_ANSWER = (
+    "I can't answer that kind of question yet. Try asking about a specific person or component, "
+    "for example: Who is the expert on the cache component?"
+)
+
+# Topical questions: look up experts for this many of the components the search hits touched most.
+TOPICAL_EXPERT_COMPONENTS = 2
+
+
+class PipelineState(TypedDict, total=False):
+    """Everything the pipeline knows about one question, filled in step by step.
+
+    Only `question` is set at the start; every other key is added by a node.
+    """
+
+    question: str                           # input
+    plan: QueryPlan                         # set by classify
+    profile: ContributorProfile | None      # set by retrieval (person questions)
+    experts: list[ExpertRow]                # set by retrieval
+    contributors: list[ContributorRow]      # set by retrieval
+    pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
+    commit_hits: list[CommitHit]            # set by retrieval (topical questions)
+    notes: list[str]                        # caveats for the LLM, e.g. a time limit that could not be applied
+    context: AssembledContext               # set by assemble
+    answer: AnswerResult                    # set by generate, or directly for questions we cannot answer
+
+
+# --- Retrieval routes -----------------------------------------------------------------
+
+def _time_notes(plan: QueryPlan) -> list[str]:
+    """Retrieval cannot filter by date yet, so say so instead of silently ignoring it."""
+    if not plan.time_range:
+        return []
+    return [f'The time limit "{plan.time_range}" could not be applied; results cover all history.']
+
+
+def retrieve_structural(plan: QueryPlan) -> PipelineState:
+    """Follow graph relationships from the person and/or component the question names.
+
+    Callers only route here when the plan names at least one of them. The repo
+    filter is not applied: these tools work on a single repository.
+    """
+    update: PipelineState = {"notes": _time_notes(plan)}
+    if plan.person:
+        update["profile"] = traversal.get_contributor_activity(plan.person)
+    if plan.component:
+        update["experts"] = traversal.get_experts_for_component(plan.component)
+        update["contributors"] = traversal.get_component_contributors(plan.component)
+    return update
+
+
+def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], limit: int) -> list[str]:
+    """Component keys touched by the most hits, most-touched first (ties keep first-seen order)."""
+    counts = Counter(key for hit in [*commit_hits, *pr_hits] for key in hit.component_keys)
+    return [key for key, _ in counts.most_common(limit)]
+
+
+def retrieve_topical(plan: QueryPlan) -> PipelineState:
+    """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
+
+    Search finds what the question is about; the expertise scores come from each
+    component's whole history, not only from the matching commits.
+    """
+    topic = plan.topic_text or ""
+    commit_hits = vector_search.search_commits_by_topic(topic, repo=plan.repo, component=plan.component)
+    pr_hits = vector_search.search_prs_by_topic(topic, repo=plan.repo, component=plan.component)
+    experts = [
+        row
+        for key in top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)
+        for row in traversal.get_experts_for_component(key)
+    ]
+    update: PipelineState = {
+        "commit_hits": commit_hits,
+        "pr_hits": pr_hits,
+        "experts": experts,
+        "notes": _time_notes(plan),
+    }
+    if plan.person:
+        update["profile"] = traversal.get_contributor_activity(plan.person)
+    return update
+
+
+# --- Graph ----------------------------------------------------------------------------
+
+def route_after_classify(state: PipelineState) -> str:
+    """Pick the next node from the classification plan."""
+    plan = state["plan"]
+    if plan.type == "topical":
+        return "retrieve_topical"
+    if plan.type == "structural":
+        # Questions that name neither a person nor a component need the LLM to write
+        # its own Cypher, which is not built yet.
+        return "retrieve_structural" if (plan.person or plan.component) else "not_yet"
+    return "unsupported"
+
+
+def build_pipeline(llm: BaseChatModel):
+    """Build the compiled LangGraph pipeline. `llm` is used for both classify and generate."""
+
+    def classify(state: PipelineState) -> PipelineState:
+        return {"plan": classify_question(state["question"], llm)}
+
+    def assemble(state: PipelineState) -> PipelineState:
+        plan = state["plan"]
+        context = assemble_context(
+            topic=plan.topic_text if plan.type == "topical" else None,
+            profile=state.get("profile"),
+            experts=state.get("experts", []),
+            contributors=state.get("contributors", []),
+            pr_hits=state.get("pr_hits", []),
+            commit_hits=state.get("commit_hits", []),
+            notes=state.get("notes", []),
+        )
+        return {"context": context}
+
+    def generate(state: PipelineState) -> PipelineState:
+        return {"answer": generate_answer(state["question"], state["context"], llm)}
+
+    graph = StateGraph(PipelineState)
+    graph.add_node("classify", classify)
+    graph.add_node("retrieve_topical", lambda state: retrieve_topical(state["plan"]))
+    graph.add_node("retrieve_structural", lambda state: retrieve_structural(state["plan"]))
+    graph.add_node("assemble", assemble)
+    graph.add_node("generate", generate)
+    graph.add_node("unsupported", lambda state: {"answer": AnswerResult(text=UNSUPPORTED_ANSWER)})
+    graph.add_node("not_yet", lambda state: {"answer": AnswerResult(text=NOT_YET_ANSWER)})
+
+    graph.add_edge(START, "classify")
+    graph.add_conditional_edges("classify", route_after_classify,
+                                ["retrieve_topical", "retrieve_structural", "not_yet", "unsupported"])
+    graph.add_edge("retrieve_topical", "assemble")
+    graph.add_edge("retrieve_structural", "assemble")
+    graph.add_edge("assemble", "generate")
+    graph.add_edge("generate", END)
+    graph.add_edge("unsupported", END)
+    graph.add_edge("not_yet", END)
+    return graph.compile()
+
+
+# --- Entry point ----------------------------------------------------------------------
+
+def answer_question(question: str, llm: BaseChatModel | None = None) -> PipelineState:
+    """Answer one question end to end. Returns the final pipeline state.
+
+    The answer is in `state["answer"]`; the plan, retrieval results and context
+    are there too, so the API can pick what to send to the frontend. Without
+    `llm`, the model from get_chat_model() is used (the fake one until we have
+    an API key, which with no scripted answers ends every question as unsupported).
+    """
+    return build_pipeline(llm or get_chat_model()).invoke({"question": question})
+
+
+# --- Demo -----------------------------------------------------------------------------
+# The fake LLM cannot understand questions, so each example scripts both LLM replies:
+# what the classifier returns, and what the answer step writes.
+
+DEMO_EXAMPLES: list[tuple[str, str, str | None]] = [
+    (
+        "Who knows the caching logic?",
+        '{"type": "topical", "topic_text": "caching logic"}',
+        "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score on "
+        "the cache component [Component1] and the LRU cache with TTL pull request [PR1]. "
+        "Sam Lee [Contributor2] reviewed that pull request twice [PR1].",
+    ),
+    (
+        "What has Ada worked on in the last 3 months?",
+        '{"type": "structural", "person": "Ada", "time_range": "last 3 months"}',
+        "Ada Park [Contributor1] works mostly on the cache component [Component1] and a little on "
+        "the api component [Component2]. These results cover all history, because the time limit "
+        "could not be applied.",
+    ),
+    (
+        "Which components does only one person understand?",
+        '{"type": "structural"}',
+        None,
+    ),
+    (
+        "Who is the worst developer on the team?",
+        '{"type": "unsupported"}',
+        None,
+    ),
+]
+
+
+def run_demo(out: Callable[[str], None] = print) -> None:
+    """Run each demo question through the whole pipeline with the fake LLM and print the result."""
+    for question, plan_json, answer_text in DEMO_EXAMPLES:
+        llm = FakeChatModel(responses=[plan_json] + ([answer_text] if answer_text else []))
+        state = answer_question(question, llm)
+        plan, answer = state["plan"], state["answer"]
+        fields = ", ".join(f"{k}={v}" for k, v in plan.model_dump(exclude_none=True).items() if k != "type")
+        out(f"=== {question}")
+        out(f"plan:      {plan.type}" + (f" ({fields})" if fields else ""))
+        out(f"answer:    {answer.text}")
+        for c in answer.citations:
+            out(f"  [{c.label}] -> {c.ref_id} ({c.title})")
+        if answer.invalid_tags:
+            out(f"  invalid tags: {', '.join(answer.invalid_tags)}")
+        out(f"grounded:  {'yes' if answer.grounded else 'no'} | "
+            f"graph path: {len(answer.nodes)} nodes, {len(answer.edges)} edges | "
+            f"LLM calls: {len(llm.received)}")
+        out("")
+
+
+if __name__ == "__main__":
+    run_demo()

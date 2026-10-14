@@ -2,8 +2,8 @@ import pytest
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import ValidationError
 
-from app.llm.client import FakeChatModel, get_chat_model
-from app.llm.schemas import QueryPlan
+from app.llm.llm_provider import FakeChatModel, get_chat_model
+from app.llm.llm_output_schemas import QueryPlan
 
 
 def test_returns_scripted_answers_in_order():

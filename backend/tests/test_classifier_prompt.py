@@ -2,8 +2,8 @@ from collections import Counter
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from app.llm.prompts.classifier import CLASSIFIER_PROMPT, EXAMPLES
-from app.llm.schemas import QueryPlan
+from app.llm.prompts.user_query_classifier import CLASSIFIER_PROMPT, EXAMPLES
+from app.llm.llm_output_schemas import QueryPlan
 
 
 def _render(question="Who knows the caching logic?"):

@@ -1,8 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from app.llm.context import Citation, PathEdge, PathNode
-from app.llm.schemas import AnswerResult
+from app.llm.context_assembly import Citation, PathEdge, PathNode
+from app.llm.llm_output_schemas import AnswerResult
 
 ADA = Citation(label="Contributor1", kind="contributor", ref_id="c-ada", title="Ada Park")
 CACHE = Citation(label="Component1", kind="component", ref_id="acme/shop:cache", title="cache")

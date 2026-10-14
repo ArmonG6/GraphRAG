@@ -1,4 +1,4 @@
-from app.llm.context import TagRegistry
+from app.llm.context_assembly import TagRegistry
 
 
 def test_same_entity_gets_same_tag():

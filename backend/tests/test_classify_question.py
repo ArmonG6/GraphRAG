@@ -2,9 +2,9 @@ import logging
 
 import pytest
 
-from app.llm.client import FakeChatModel
-from app.llm.prompts.classifier import classify_question
-from app.llm.schemas import QueryPlan
+from app.llm.llm_provider import FakeChatModel
+from app.llm.prompts.user_query_classifier import classify_question
+from app.llm.llm_output_schemas import QueryPlan
 
 
 def _classify(answer: str, question: str = "Who knows the caching logic?"):

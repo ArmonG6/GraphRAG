@@ -1,4 +1,4 @@
-from app.llm.context import assemble_context
+from app.llm.context_assembly import assemble_context
 from retrieval.stub_data import _sha
 from retrieval.traversal import get_component_contributors, get_contributor_activity, get_experts_for_component
 from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic

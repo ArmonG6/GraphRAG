@@ -1,7 +1,7 @@
 import re
 
-from app.llm import context as ctx
-from app.llm.context import TAG_PATTERN, TagRegistry, clip
+from app.llm import context_assembly as ctx
+from app.llm.context_assembly import TAG_PATTERN, TagRegistry, clip
 from retrieval.models import QueryError, QueryResult
 from retrieval.traversal import get_component_contributors, get_contributor_activity, get_experts_for_component
 from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic

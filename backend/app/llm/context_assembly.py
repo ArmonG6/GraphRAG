@@ -328,6 +328,8 @@ def render_query_failure(result: QueryResult) -> list[str]:
 # --- Assembler ----------------------------------------------------------------------
 
 DEFAULT_MAX_CHARS = 6000  # ~1500 tokens; tune once the LLM is chosen
+NOTE_CHARS = 200
+NOTES_HEADER = "## Notes"
 EMPTY_CONTEXT = "No relevant data was found in the repository graph."
 ALL_OMITTED = "Data was found but none of it fit the size limit."
 
@@ -391,9 +393,14 @@ def assemble_context(
     pr_hits: Iterable[PullRequestHit] = (),
     commit_hits: Iterable[CommitHit] = (),
     cypher: QueryResult | None = None,
+    notes: Iterable[str] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> AssembledContext:
     """Turn retrieval results into tagged text + citation table, within `max_chars`.
+
+    `notes` are caveats for the LLM (e.g. a time limit that could not be
+    applied). They come first, are never cut, carry no tags, and their space is
+    set aside before the data is added. Notes alone do not count as data.
 
     Sections are filled in priority order (profile, experts, contributors, PRs,
     commits, query rows), items in the order given (callers pass most relevant
@@ -406,8 +413,12 @@ def assemble_context(
     omitted: dict[str, int] = {}
     shown_items: dict[str, list[Any]] = {}  # section name -> items that made it into the text
 
+    note_lines = [f"- {clip(note, NOTE_CHARS)}" for note in notes if note.strip()]
+    notes_text = "\n".join([NOTES_HEADER, *note_lines]) if note_lines else ""
+    data_budget = max_chars - (len(notes_text) + 2 if notes_text else 0)  # +2 for the blank line after notes
+
     def fits(candidate: list[list[str]], reserve: int = 0) -> bool:
-        return len(_join(candidate)) + reserve <= max_chars
+        return len(_join(candidate)) + reserve <= data_budget
 
     for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher):
         section_mark = reg.checkpoint()
@@ -441,6 +452,8 @@ def assemble_context(
         text = _join(blocks)
     else:
         text = ALL_OMITTED if omitted else EMPTY_CONTEXT
+    if notes_text:
+        text = f"{notes_text}\n\n{text}"
     citations = reg.citations
     nodes, edges = _build_path(topic, shown_items, citations)
     return AssembledContext(text=text, citations=citations, nodes=nodes, edges=edges, omitted=omitted)

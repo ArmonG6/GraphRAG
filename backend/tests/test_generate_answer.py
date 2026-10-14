@@ -1,8 +1,8 @@
 import logging
 
-from app.llm.client import FakeChatModel
-from app.llm.context import assemble_context
-from app.llm.prompts.answer import FAILED_ANSWER, NO_DATA_ANSWER, generate_answer
+from app.llm.llm_provider import FakeChatModel
+from app.llm.context_assembly import assemble_context
+from app.llm.prompts.answer_generation import FAILED_ANSWER, NO_DATA_ANSWER, generate_answer
 from retrieval.models import QueryError, QueryResult
 from retrieval.traversal import get_experts_for_component
 from retrieval.vector_search import search_commits_by_topic

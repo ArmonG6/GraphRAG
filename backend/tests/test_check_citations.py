@@ -1,5 +1,5 @@
-from app.llm.context import Citation
-from app.llm.prompts.answer import check_citations
+from app.llm.context_assembly import Citation
+from app.llm.prompts.answer_generation import check_citations
 
 TABLE = {
     "Contributor1": Citation(label="Contributor1", kind="contributor", ref_id="c-ada", title="Ada Park"),

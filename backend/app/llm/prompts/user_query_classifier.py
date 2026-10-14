@@ -14,7 +14,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 
-from app.llm.schemas import QueryPlan
+from app.llm.llm_output_schemas import QueryPlan
 
 log = logging.getLogger(__name__)
 

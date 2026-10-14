@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.llm.context import TAG_PREFIX, AssembledContext, Citation, PathEdge, PathNode
+from app.llm.context_assembly import TAG_PREFIX, AssembledContext, Citation, PathEdge, PathNode
 
 
 def _citation(label="Commit1", kind="commit", ref_id="a" * 40, title="Add LRU cache"):

@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.llm.schemas import QueryPlan
+from app.llm.llm_output_schemas import QueryPlan
 
 
 @pytest.mark.parametrize("query_type", ["structural", "topical", "unsupported"])

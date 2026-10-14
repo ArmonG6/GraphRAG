@@ -2,8 +2,8 @@ import re
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from app.llm.context import TAG_PATTERN
-from app.llm.prompts.answer import ANSWER_PROMPT, EXAMPLE_ANSWER, EXAMPLE_CONTEXT, SYSTEM_PROMPT
+from app.llm.context_assembly import TAG_PATTERN
+from app.llm.prompts.answer_generation import ANSWER_PROMPT, EXAMPLE_ANSWER, EXAMPLE_CONTEXT, SYSTEM_PROMPT
 
 
 def _render(context="## Experts on [Component1] cache", question="Who knows cache?"):
