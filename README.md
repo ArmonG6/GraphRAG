@@ -46,8 +46,9 @@ Running the data pipeline on a repository. Full setup and troubleshooting are in
    export ENRICH_KEY=sk-or-...    # your OpenRouter key
    env -u GITHUB_TOKEN python run.py --repo owner/name --sample
    ```
-3. Run it on the whole repo: `env -u GITHUB_TOKEN python run.py --repo owner/name`
-   (add `--skip-enrich` to ingest without calling the LLM).
+3. Run it on the whole repo: `python run.py --repo owner/name`, with your own GitHub token
+   exported as `GITHUB_TOKEN`. Pull requests take about 4 API requests each, more than the 60/hour
+   allowed without one. Add `--skip-enrich` to skip the LLM, or `--skip-prs` to skip pull requests.
 
 ### Run the chat app
 
@@ -93,11 +94,12 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 
 ## Status
 
-- Working: Postgres schema, GitHub ingestion with identity matching, LLM commit enrichment (tested
-  on todocheck), the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
+- Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
+  comment ingestion, LLM commit enrichment (tested on todocheck), the question-answering pipeline,
+  and the chat UI talking to it through `POST /chat`.
 - In progress: Neo4j graph loader (`feature/neo4j-import`).
 - Planned: real retrieval from Neo4j (currently stub data), components and expertise scoring,
-  embeddings for topic search, pull request and review collection, documentation and Jira ingestion.
+  embeddings for topic search, loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
 
 ## Team
 
