@@ -3,3 +3,9 @@ pydantic>=2.7,<3
 langchain-core>=1.0,<2
 langgraph>=1.0,<2
 pytest>=8
+
+# ingestion/
+pydriller>=2.6,<3
+psycopg2-binary>=2.9,<3
+requests>=2.31,<3
+langchain-openai>=1.0,<2  # LLM enrichment through OpenRouter

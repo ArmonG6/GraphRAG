@@ -15,11 +15,11 @@ All commands below are run from this folder (`backend/ingestion/`).
 ## One-time setup
 
 ```
-pip install pydriller psycopg2-binary requests pydantic langchain-openai
+pip install -r ../requirements.txt
 ```
 
-`langchain-openai` is used to reach Claude through OpenRouter. Only install `langchain-anthropic`
-as well if you are using a direct Anthropic key.
+This installs the whole backend, including `langchain-openai`, which `enrich.py` uses to call
+models through OpenRouter.
 
 ### Start Postgres (Docker, e.g. in a Codespace)
 
@@ -95,15 +95,17 @@ diffs to an LLM, and stores the result as JSON text in `commits.llm_data`:
 
 ### Prerequisites
 
-One API key, from either provider:
+An OpenRouter key (starts with `sk-or-`): create one at openrouter.ai/settings/keys and export it
+as `ENRICH_KEY`. The name is separate on purpose, so it never gets mixed up with keys other tools
+(such as Claude Code) use.
 
-- **OpenRouter** (key starts with `sk-or-`): create one at openrouter.ai/settings/keys and export
-  it as `ENRICH_KEY`. The script then uses `anthropic/claude-haiku-5.5` through OpenRouter.
-- **Anthropic directly** (key starts with `sk-ant-`): create one at console.anthropic.com. It is
-  billed separately from a Claude.ai account.
-
-If `ENRICH_KEY` is set, the script uses OpenRouter; otherwise it uses `ANTHROPIC_API_KEY`. A
-separate variable name keeps this key apart from any key other tools (such as Claude Code) use.
+The model can be anything OpenRouter offers. The default is `anthropic/claude-haiku-5.5`; pick
+another with `LLM_MODEL`, using the slug from openrouter.ai/models:
+```
+export LLM_MODEL=openai/gpt-5-mini
+```
+The model must support tool calling, which `enrich.py` uses to get structured output back. Most
+current models do; OpenRouter shows it on each model's page.
 
 **Never paste a key into chat, code or a commit.** Set it only as an environment variable in your
 own terminal. If a key is ever exposed, revoke it and create a new one.
@@ -124,11 +126,11 @@ One line per commit (`[3/184] a1b2c3d bugfix  Fixes ...`) and a final
   psql -h localhost -p 5433 -U postgres -d rag_db -c "UPDATE commits SET llm_data = NULL;"
   ```
 - **Cost control:** each commit sends at most about 8,000 characters of diff
-  (`MAX_PATCH_CHARS_*` at the top of `enrich.py`). The default model is the cheap Claude Haiku 5.5;
-  override with `LLM_MODEL=...` (on OpenRouter, slugs look like `anthropic/claude-sonnet-5.5`).
-- **Different provider:** only `make_llm()` in `enrich.py` talks to the model. Swap in another
-  LangChain chat model (for example `ChatOllama` for a local model) and install that provider's
-  package. Everything else stays the same.
+  (`MAX_PATCH_CHARS_*` at the top of `enrich.py`). The default model, Claude Haiku 5.5, is cheap;
+  check the price before switching `LLM_MODEL` to a larger one, and use `--sample` first.
+- **Switching models mid-way:** only commits still NULL are processed, so a re-run with a new
+  `LLM_MODEL` leaves earlier summaries as they are. Set them back to NULL (above) to redo them all
+  with the same model.
 - **Reloading `schema.sql` wipes the summaries**, so avoid it after a paid run.
 
 ## Check the results

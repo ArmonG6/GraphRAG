@@ -1,4 +1,4 @@
-# pip install pandas pydriller psycopg2-binary requests
+# pip install -r ../requirements.txt
 #
 # Populates the rag_db tables defined in schema.sql from a GitHub repo.
 #

@@ -1,29 +1,21 @@
-# pip install langchain-openai psycopg2-binary pydantic     # for OpenRouter
-# pip install langchain-anthropic                            # only if using a direct Anthropic key
+# pip install -r ../requirements.txt
 #
 # LLM pass: fills commits.llm_data for every commit where it is still NULL.
 #
-# Pick ONE provider by setting its key (never put keys in code or commit them):
+# Calls the model through OpenRouter, so any model OpenRouter offers works
+# (Claude, GPT, Gemini, Llama, ...). Set the key, never put it in code or commit it:
 #
-#   OpenRouter (key starts with sk-or-):
-#     export ENRICH_KEY=sk-or-...      # dedicated key for this script
-#     default model: anthropic/claude-haiku-5.5
-#
-#   Anthropic directly (key starts with sk-ant-):
-#     export ANTHROPIC_API_KEY=sk-ant-...
-#     default model: claude-haiku-5-5
+#   export ENRICH_KEY=sk-or-...      # OpenRouter key, dedicated to this script
+#   export LLM_MODEL=openai/gpt-5-mini   # optional; any OpenRouter model slug (default below)
 #
 #   export PGPASSWORD=postgres
 #   python enrich.py --limit 5     # test on 5 commits first
 #   python enrich.py               # everything still NULL
 #
-# Override the model with LLM_MODEL=... (OpenRouter slugs look like anthropic/claude-sonnet-5.5).
-#
 # Resumable: each commit is committed on its own, and the query only picks up
 # rows where llm_data IS NULL, so you can stop and restart freely.
 #
-# To use a different LLM, change make_llm() only; the rest is provider-agnostic
-# thanks to LangChain's with_structured_output.
+# The model must support tool calling (used for structured output); most current ones do.
 
 import argparse
 import json
@@ -38,11 +30,7 @@ DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # pass
 
 # Dedicated key for this script, so it is never confused with the key Claude Code uses.
 OPENROUTER_KEY = os.environ.get("ENRICH_KEY")
-USE_OPENROUTER = bool(OPENROUTER_KEY)
-MODEL = os.environ.get(
-    "LLM_MODEL",
-    "anthropic/claude-haiku-5.5" if USE_OPENROUTER else "claude-haiku-5-5",
-)
+MODEL = os.environ.get("LLM_MODEL", "anthropic/claude-haiku-5.5")  # any OpenRouter model slug
 
 MAX_PATCH_CHARS_PER_FILE = 2000
 MAX_PATCH_CHARS_TOTAL = 8000
@@ -70,26 +58,20 @@ SYSTEM = (
 
 
 def make_llm():
-    if USE_OPENROUTER:
-        # OpenRouter speaks the OpenAI API, so the OpenAI client works with a different base URL.
-        from langchain_openai import ChatOpenAI
+    if not OPENROUTER_KEY:
+        raise SystemExit("Set ENRICH_KEY to your OpenRouter key (sk-or-...) first.")
 
-        llm = ChatOpenAI(
-            model=MODEL,
-            api_key=OPENROUTER_KEY,
-            base_url="https://openrouter.ai/api/v1",
-            temperature=0,
-            max_tokens=500,
-        )
-        return llm.with_structured_output(CommitAnalysis, method="function_calling")
+    # OpenRouter speaks the OpenAI API, so the OpenAI client works with a different base URL.
+    from langchain_openai import ChatOpenAI
 
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise SystemExit("Set ENRICH_KEY (OpenRouter, sk-or-...) or ANTHROPIC_API_KEY (sk-ant-...) first.")
-
-    from langchain_anthropic import ChatAnthropic
-
-    llm = ChatAnthropic(model=MODEL, temperature=0, max_tokens=500)
-    return llm.with_structured_output(CommitAnalysis)
+    llm = ChatOpenAI(
+        model=MODEL,
+        api_key=OPENROUTER_KEY,
+        base_url="https://openrouter.ai/api/v1",
+        temperature=0,
+        max_tokens=500,
+    )
+    return llm.with_structured_output(CommitAnalysis, method="function_calling")
 
 
 def build_prompt(message, additions, deletions, files):
