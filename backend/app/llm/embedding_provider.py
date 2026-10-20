@@ -141,7 +141,10 @@ class OpenRouterEmbedder(Embeddings):
         if not isinstance(data, list) or len(data) != expected:
             got = len(data) if isinstance(data, list) else "no"
             raise EmbeddingError(f"Expected {expected} embeddings from OpenRouter, got {got}.")
-        vectors = [item["embedding"] for item in sorted(data, key=lambda item: item.get("index", 0))]
+        # float() each value: the JSON can contain whole numbers (0 instead of 0.0), and a database
+        # driver may refuse a list that mixes ints and floats
+        vectors = [[float(x) for x in item["embedding"]]
+                   for item in sorted(data, key=lambda item: item.get("index", 0))]
         for vector in vectors:
             if len(vector) != self.dimensions:
                 raise EmbeddingError(

@@ -139,6 +139,15 @@ def test_reorders_results_by_index():
     assert e.embed_documents(["a", "b", "c"]) == [[0.0] * 4, [1.0] * 4, [2.0] * 4]
 
 
+def test_whole_numbers_in_the_response_become_floats():
+    # Seen for real: OpenRouter's JSON can contain 0 instead of 0.0, which psycopg refuses in a float list
+    body = {"data": [{"index": 0, "embedding": [0, 0.5, -1, 0.25]}], "usage": {}}
+    e, _ = embedder(FakePost(FakeResponse(200, body)))
+    vector = e.embed_query("x")
+    assert vector == [0.0, 0.5, -1.0, 0.25]
+    assert all(type(x) is float for x in vector)
+
+
 def test_wrong_vector_length_is_an_error():
     post = FakePost(lambda p: ok(p["input"], 3))
     e, _ = embedder(post)
