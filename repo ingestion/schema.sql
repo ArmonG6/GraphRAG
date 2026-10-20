@@ -100,6 +100,14 @@ CREATE INDEX idx_repo_contributors_user ON repository_contributors (user_id);
 --     "skills":   ["postgres", "stripe-api"]
 --   }
 -- Rows where llm_data IS NULL are the ones still waiting for analysis.
+--
+-- embedding is filled in later by the embedding job, for semantic search:
+-- a vector (list of numbers, length set by the model) made from the LLM
+-- summary, or from the message until a summary exists (embedding_source).
+-- embedding_model records which model made it, so a model change can be
+-- re-embedded. Rows where embedding IS NULL are still waiting.
+-- Existing databases: run migrations/001_add_commit_embeddings.sql instead
+-- of this file, so no data is dropped.
 -- ---------------------------------------------------------------------
 CREATE TABLE commits (
     id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -115,12 +123,16 @@ CREATE TABLE commits (
     deletions         INTEGER,
     html_url          TEXT,
     llm_data          TEXT,                              -- could be JSONB to store multiple fields
+    embedding         DOUBLE PRECISION[],                -- vector for semantic search
+    embedding_model   TEXT,                              -- e.g. openai/text-embedding-3-small
+    embedding_source  TEXT CHECK (embedding_source IN ('summary', 'message')),
     UNIQUE (repository_id, sha)
 );
 
 CREATE INDEX idx_commits_author     ON commits (author_id);
 CREATE INDEX idx_commits_repo_date  ON commits (repository_id, committed_at DESC);
 CREATE INDEX idx_commits_llm_todo   ON commits (id) WHERE llm_data IS NULL;
+CREATE INDEX idx_commits_embed_todo ON commits (id) WHERE embedding IS NULL;
 
 CREATE TABLE commit_parents (
     commit_id   BIGINT NOT NULL REFERENCES commits (id) ON DELETE CASCADE,
