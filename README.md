@@ -49,7 +49,36 @@ Running the data pipeline on a repository. Full setup and troubleshooting are in
 3. Run it on the whole repo: `env -u GITHUB_TOKEN python run.py --repo owner/name`
    (add `--skip-enrich` to ingest without calling the LLM).
 
-Running the backend tests:
+### Run the chat app
+
+The frontend calls `POST /chat` on the backend API. Retrieval still answers from the stub data in
+`backend/retrieval/stub_data.py` (a fake `acme/shop` repo), not from the ingested repo.
+
+```
+# terminal 1: the API, using any OpenRouter model
+cd backend
+LLM_PROVIDER=openrouter LLM_API_KEY=sk-or-... uvicorn app.api:app --port 8000
+
+# terminal 2: the frontend, calling the API instead of its built-in mock
+cd frontend
+npm install
+VITE_USE_MOCK=false npm run dev
+```
+
+Open http://localhost:5173. `CHAT_MODEL` picks the model (default `anthropic/claude-haiku-5.5`).
+Without `LLM_PROVIDER`, the API uses a fake model that refuses every question.
+
+**Codespaces in a browser:** the page cannot reach `localhost:8000`, so point it at the forwarded
+address and allow that origin (`$CODESPACE_NAME` is set in every Codespaces terminal):
+```
+CORS_ORIGINS=https://$CODESPACE_NAME-5173.app.github.dev LLM_PROVIDER=openrouter LLM_API_KEY=sk-or-... uvicorn app.api:app --port 8000
+VITE_USE_MOCK=false VITE_API_URL=https://$CODESPACE_NAME-8000.app.github.dev npm run dev
+```
+Then set port 8000 to Public in the Ports tab while testing (a 401 in the browser console means it
+is still Private), and set it back to Private afterwards: anyone with the URL can spend your key.
+
+### Run the backend tests
+
 
 ```
 cd backend
@@ -64,8 +93,11 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 
 ## Status
 
-- Working: Postgres schema, GitHub ingestion with identity matching, LLM commit enrichment (tested on todocheck).
-- Planned: Neo4j graph loader, pull request and review collection, expertise scoring, documentation and Jira ingestion.
+- Working: Postgres schema, GitHub ingestion with identity matching, LLM commit enrichment (tested
+  on todocheck), the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
+- In progress: Neo4j graph loader (`feature/neo4j-import`).
+- Planned: real retrieval from Neo4j (currently stub data), components and expertise scoring,
+  embeddings for topic search, pull request and review collection, documentation and Jira ingestion.
 
 ## Team
 
