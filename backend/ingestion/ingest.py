@@ -6,12 +6,26 @@
 # It has no GitHub ids, so the GitHub REST API supplies the users,
 # repository metadata, contributors and commit -> author account links.
 #
-# Run:
-#   export GITHUB_TOKEN=ghp_...      # optional but strongly recommended (5000 req/hr vs 60)
-#   export PGPASSWORD=...            # or rely on ~/.pgpass
-#   python ingest.py
+# Run (from this folder):
+#   export PGPASSWORD=postgres       # or rely on ~/.pgpass
+#   env -u GITHUB_TOKEN python ingest.py                                  # uses OWNER / REPO below
+#   env -u GITHUB_TOKEN python ingest.py --repo owner/name --since 2026-09-01
+#
+# Or let run.py do ingest + enrich in one command: python run.py --repo owner/name
+#
+# Notes:
+#   - Postgres is expected on localhost:5433 (see DB below and USAGE.md).
+#   - In a GitHub Codespace the built-in GITHUB_TOKEN is rejected by the API (401),
+#     so run with `env -u GITHUB_TOKEN` (60 API requests/hour), or export your own
+#     personal access token as GITHUB_TOKEN for 5000 requests/hour.
+#   - Set OWNER / REPO / SINCE / TO below. SINCE = None means full history.
+#   - Switching to a different repo? Reload schema.sql first so repos don't mix.
 #
 # Safe to re-run: every insert is an upsert, and llm_data is never overwritten.
+#
+# Identity resolution: at the end of the run, commits whose email isn't linked to a
+# GitHub account (author_id NULL) borrow the account of a commit with the same author
+# name, but only when that name maps to exactly one account in the repo.
 #
 # citing pydriller:
 # @inproceedings{Spadini2018,
@@ -28,6 +42,7 @@
 #   year = {2018}
 # }
 
+import argparse
 import os
 import datetime as dt
 
@@ -43,7 +58,7 @@ OWNER = "presmihaylov"
 REPO = "todocheck"
 
 # Set both to None for all time.
-SINCE = None # dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc)
+SINCE = None  # e.g. dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc)
 TO = None
 
 DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
@@ -185,7 +200,7 @@ def ingest_contributors(cur, repo_id):
     return n
 
 
-def fetch_sha_to_author(cur):
+def fetch_sha_to_author(cur, max_pages=1000):
     """
     Map commit sha -> GitHub user id using the list-commits endpoint
     (100 commits per request, much cheaper than one call per commit).
@@ -198,7 +213,7 @@ def fetch_sha_to_author(cur):
         params["until"] = TO.isoformat()
 
     mapping = {}
-    for c in gh_paginate(f"/repos/{OWNER}/{REPO}/commits", params):
+    for c in gh_paginate(f"/repos/{OWNER}/{REPO}/commits", params, max_pages):
         author = c.get("author")
         if author and author.get("id"):
             upsert_user(cur, author)
@@ -206,15 +221,19 @@ def fetch_sha_to_author(cur):
     return mapping
 
 
-def ingest_commits(cur, repo_id, repo_html_url, sha_to_author):
+def ingest_commits(cur, repo_id, repo_html_url, sha_to_author, limit=None):
+    """limit: only store the newest `limit` commits (for a quick test run)."""
     n_commits = 0
     n_file_mods = 0
 
     repo_iter = Repository(
-        f"https://github.com/{OWNER}/{REPO}", since=SINCE, to=TO
+        f"https://github.com/{OWNER}/{REPO}", since=SINCE, to=TO,
+        order="reverse" if limit else None,  # newest first, matching the GitHub API page
     ).traverse_commits()
 
     for commit in repo_iter:
+        if limit and n_commits >= limit:
+            break
         cur.execute(
             """
             INSERT INTO commits (repository_id, sha, message, author_id, author_name,
@@ -291,9 +310,52 @@ def ingest_commits(cur, repo_id, repo_html_url, sha_to_author):
     return n_commits, n_file_mods
 
 
+def resolve_identities(cur, repo_id):
+    """
+    Link commits GitHub couldn't tie to an account (author_id NULL), for example
+    because a work email was used, to the account of other commits with the same
+    author name. Only names that map to exactly one account in this repo are used,
+    so two different people who happen to share a name are never merged.
+    Returns the number of commits updated.
+    """
+    cur.execute(
+        """
+        UPDATE commits c
+        SET author_id = m.author_id
+        FROM (
+            SELECT author_name, min(author_id) AS author_id
+            FROM commits
+            WHERE repository_id = %(repo)s
+              AND author_id IS NOT NULL AND author_name IS NOT NULL
+            GROUP BY author_name
+            HAVING count(DISTINCT author_id) = 1
+        ) m
+        WHERE c.repository_id = %(repo)s
+          AND c.author_id IS NULL
+          AND c.author_name = m.author_name
+        """,
+        {"repo": repo_id},
+    )
+    return cur.rowcount
+
+
 # ---------------------------------------------------------------------
-def main():
-    print(f"Ingesting {OWNER}/{REPO}  since={SINCE}  to={TO}")
+def parse_args():
+    ap = argparse.ArgumentParser(description="Load a GitHub repo into Postgres.")
+    ap.add_argument("--repo", help="owner/name, e.g. presmihaylov/todocheck (default: OWNER/REPO at top of file)")
+    ap.add_argument("--since", help="only commits after this date, YYYY-MM-DD (default: SINCE at top of file)")
+    return ap.parse_args()
+
+
+def run(repo=None, since=None, limit=None):
+    """repo: "owner/name"; since: "YYYY-MM-DD"; limit: only the newest N commits."""
+    global OWNER, REPO, SINCE
+    if repo:
+        OWNER, REPO = repo.split("/", 1)
+    if since:
+        SINCE = dt.datetime.fromisoformat(since).replace(tzinfo=dt.timezone.utc)
+
+    print(f"Ingesting {OWNER}/{REPO}  since={SINCE}  to={TO}" + (f"  limit={limit}" if limit else ""))
     if not GITHUB_TOKEN:
         print("Warning: no GITHUB_TOKEN set; limited to 60 GitHub API requests/hour.")
 
@@ -306,13 +368,23 @@ def main():
             n = ingest_contributors(cur, repo_id)
             print(f"{n} contributors stored")
 
-            sha_to_author = fetch_sha_to_author(cur)
+            # With a limit, the newest commits are all on the first API page.
+            sha_to_author = fetch_sha_to_author(cur, max_pages=1 if limit else 1000)
             print(f"{len(sha_to_author)} commits linked to GitHub accounts")
 
-            n_commits, n_mods = ingest_commits(cur, repo_id, repo_url, sha_to_author)
+            n_commits, n_mods = ingest_commits(cur, repo_id, repo_url, sha_to_author, limit)
+
+            n_resolved = resolve_identities(cur, repo_id)
+            print(f"{n_resolved} unlinked commits matched to an account by author name")
+
             print(f"Done: {n_commits} commits, {n_mods} file-level modifications")
     finally:
         conn.close()
+
+
+def main():
+    args = parse_args()
+    run(args.repo, args.since)
 
 
 if __name__ == "__main__":

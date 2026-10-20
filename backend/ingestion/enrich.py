@@ -1,11 +1,23 @@
-# pip install langchain-anthropic psycopg2-binary pydantic
+# pip install langchain-openai psycopg2-binary pydantic     # for OpenRouter
+# pip install langchain-anthropic                            # only if using a direct Anthropic key
 #
 # LLM pass: fills commits.llm_data for every commit where it is still NULL.
 #
-#   export ANTHROPIC_API_KEY=sk-ant-...
+# Pick ONE provider by setting its key (never put keys in code or commit them):
+#
+#   OpenRouter (key starts with sk-or-):
+#     export ENRICH_KEY=sk-or-...      # dedicated key for this script
+#     default model: anthropic/claude-haiku-5.5
+#
+#   Anthropic directly (key starts with sk-ant-):
+#     export ANTHROPIC_API_KEY=sk-ant-...
+#     default model: claude-haiku-5-5
+#
 #   export PGPASSWORD=postgres
-#   python enrich.py --limit 5     # dry-ish test on 5 commits first
+#   python enrich.py --limit 5     # test on 5 commits first
 #   python enrich.py               # everything still NULL
+#
+# Override the model with LLM_MODEL=... (OpenRouter slugs look like anthropic/claude-sonnet-5.5).
 #
 # Resumable: each commit is committed on its own, and the query only picks up
 # rows where llm_data IS NULL, so you can stop and restart freely.
@@ -20,12 +32,17 @@ import time
 from typing import List, Literal
 
 import psycopg2
-from langchain_anthropic import ChatAnthropic
 from pydantic import BaseModel, Field
 
 DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
 
-MODEL = os.environ.get("LLM_MODEL", "claude-haiku-5-5")
+# Dedicated key for this script, so it is never confused with the key Claude Code uses.
+OPENROUTER_KEY = os.environ.get("ENRICH_KEY")
+USE_OPENROUTER = bool(OPENROUTER_KEY)
+MODEL = os.environ.get(
+    "LLM_MODEL",
+    "anthropic/claude-haiku-5.5" if USE_OPENROUTER else "claude-haiku-5-5",
+)
 
 MAX_PATCH_CHARS_PER_FILE = 2000
 MAX_PATCH_CHARS_TOTAL = 8000
@@ -53,6 +70,24 @@ SYSTEM = (
 
 
 def make_llm():
+    if USE_OPENROUTER:
+        # OpenRouter speaks the OpenAI API, so the OpenAI client works with a different base URL.
+        from langchain_openai import ChatOpenAI
+
+        llm = ChatOpenAI(
+            model=MODEL,
+            api_key=OPENROUTER_KEY,
+            base_url="https://openrouter.ai/api/v1",
+            temperature=0,
+            max_tokens=500,
+        )
+        return llm.with_structured_output(CommitAnalysis, method="function_calling")
+
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("Set ENRICH_KEY (OpenRouter, sk-or-...) or ANTHROPIC_API_KEY (sk-ant-...) first.")
+
+    from langchain_anthropic import ChatAnthropic
+
     llm = ChatAnthropic(model=MODEL, temperature=0, max_tokens=500)
     return llm.with_structured_output(CommitAnalysis)
 
@@ -95,18 +130,14 @@ def analyze(chain, prompt, retries=3):
     return None
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--limit", type=int, default=None, help="only process this many commits")
-    args = ap.parse_args()
-
+def run(limit=None):
     chain = make_llm()
     conn = psycopg2.connect(**DB)
 
     with conn.cursor() as cur:
         q = "SELECT id, sha, message, additions, deletions FROM commits WHERE llm_data IS NULL ORDER BY id"
-        if args.limit:
-            q += f" LIMIT {int(args.limit)}"
+        if limit:
+            q += f" LIMIT {int(limit)}"
         cur.execute(q)
         todo = cur.fetchall()
 
@@ -141,6 +172,13 @@ def main():
 
     conn.close()
     print(f"Done: {done} analyzed, {failed} failed (re-run to retry failures)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=None, help="only process this many commits")
+    args = ap.parse_args()
+    run(args.limit)
 
 
 if __name__ == "__main__":
