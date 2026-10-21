@@ -1,8 +1,11 @@
 """LLM setup: the single place where the chat model is chosen.
 
-`get_chat_model()` reads LLM_PROVIDER from the environment. Only "fake" exists
-until we have an API key; the real provider gets added here and nothing else in
-the codebase changes, because callers only use the LangChain chat-model interface.
+`get_chat_model()` reads LLM_PROVIDER from the environment:
+  fake        scripted answers, for tests and running without a key (default)
+  openrouter  any model OpenRouter offers. Needs LLM_API_KEY (an OpenRouter key,
+              sk-or-...); CHAT_MODEL picks the model (default below).
+Nothing else in the codebase changes with the provider, because callers only use
+the LangChain chat-model interface.
 """
 
 import os
@@ -15,6 +18,8 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, Field, PrivateAttr
 
 DEFAULT_PROVIDER = "fake"
+DEFAULT_OPENROUTER_MODEL = "anthropic/claude-haiku-5.5"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 class FakeChatModel(BaseChatModel):
@@ -61,13 +66,35 @@ def get_chat_model(provider: str | None = None, *, fake_responses: list[str] | N
     """Return the chat model to use.
 
     Args:
-        provider: "fake" for now. Defaults to the LLM_PROVIDER env var, then "fake".
+        provider: "fake" or "openrouter". Defaults to the LLM_PROVIDER env var, then "fake".
         fake_responses: Scripted answers when the provider is "fake".
     """
     provider = (provider or os.environ.get("LLM_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
     if provider == "fake":
         return FakeChatModel(responses=list(fake_responses or []))
-    raise ValueError(
-        f"Unknown LLM provider {provider!r}. Only 'fake' exists so far; "
-        "real providers are added in app/llm/llm_provider.py once we have an API key."
+    if provider == "openrouter":
+        return _openrouter_model()
+    raise ValueError(f"Unknown LLM provider {provider!r}. Use 'fake' or 'openrouter'.")
+
+
+def _openrouter_model() -> BaseChatModel:
+    key = os.environ.get("LLM_API_KEY")
+    if not key:
+        raise ValueError("LLM_PROVIDER=openrouter needs LLM_API_KEY set to an OpenRouter key (sk-or-...).")
+
+    # OpenRouter speaks the OpenAI API. Imported here so tests and the fake provider
+    # do not need langchain-openai installed.
+    from langchain_openai import ChatOpenAI
+
+    class OpenRouterChat(ChatOpenAI):
+        # Structured output through tool calling works on most OpenRouter models;
+        # the OpenAI default (json_schema) does not.
+        def with_structured_output(self, schema: Any, *, method: str = "function_calling", **kwargs: Any) -> Runnable:
+            return super().with_structured_output(schema, method=method, **kwargs)
+
+    return OpenRouterChat(
+        model=os.environ.get("CHAT_MODEL", DEFAULT_OPENROUTER_MODEL),
+        api_key=key,
+        base_url=OPENROUTER_URL,
+        temperature=0,
     )
