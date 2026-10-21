@@ -231,7 +231,6 @@ def test_load_local_env_without_a_file(tmp_path):
 # --- Optional live check (spends a tiny amount; off unless RUN_LIVE_TESTS=1) ------------
 
 @pytest.mark.skipif(os.environ.get("RUN_LIVE_TESTS") != "1", reason="live OpenRouter call; set RUN_LIVE_TESTS=1")
-def test_live_openrouter_embedding():
-    load_local_env()
+def test_live_openrouter_embedding(local_env):
     vector = get_embedder("openrouter").embed_query("Retry upstream calls with exponential backoff")
     assert len(vector) == int(os.environ.get("EMBEDDING_DIMENSIONS") or DEFAULT_DIMENSIONS)
