@@ -114,7 +114,15 @@ psql -h localhost -p 5433 -U postgres -d rag_db -f schema.sql
 ## How the LLM summaries work (`enrich.py`)
 
 Reads every commit where `llm_data IS NULL`, sends the commit message, file list and truncated
-diffs to an LLM, and stores the result as JSON text in `commits.llm_data`:
+diffs to an LLM, and stores the result as JSON text in `commits.llm_data`.
+
+If the commit came from a pull request (squash-merged from it, or on its branch), the prompt also
+gets the PR's title, description and the PR author's own comments, which often explain *why* the
+change was made. Reviews and other people's comments are left out, so a summary never credits the
+author with a reviewer's idea. Run ingestion (with PRs) before enrichment to get this; `run.py`
+does them in that order.
+
+Result shape:
 
 ```json
 {
