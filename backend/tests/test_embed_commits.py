@@ -48,6 +48,10 @@ def test_clean_message_drops_trailers_and_collapses_whitespace():
     assert clean_message(message) == "Update sponsor tagline Matches the new positioning."
 
 
+def test_clean_message_hides_emails_anywhere_in_the_text():
+    assert clean_message("Fix login, thanks dev.name+git@corp.example.com!") == "Fix login, thanks [email]!"
+
+
 def test_clean_message_caps_length():
     assert len(clean_message("word " * 2000)) == MAX_TEXT_CHARS
 

@@ -11,6 +11,7 @@ tag back to the real ID. Only entities that actually appear in `text` get a tag.
 """
 
 import json
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -180,6 +181,20 @@ def clip(text: str, limit: int) -> str:
     return cut.rstrip(" ,.;:") + "…"
 
 
+GIT_TRAILER_RE = re.compile(r"^\s*(co-authored-by|signed-off-by|reviewed-by|acked-by|change-id)\s*:.*$",
+                            re.IGNORECASE | re.MULTILINE)
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def llm_safe(text: str | None) -> str:
+    """Prepare free text from commits/PRs for the LLM: drop git trailer lines and hide email addresses.
+
+    Everything in the context is sent to an outside AI service, which does not need anyone's
+    email to answer. Emails stay available to the UI through the data, not through the LLM.
+    """
+    return EMAIL_RE.sub("[email]", GIT_TRAILER_RE.sub("", text or ""))
+
+
 def _date(value: datetime | None) -> str:
     return value.date().isoformat() if value else "unknown"
 
@@ -250,7 +265,7 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
         parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f})" for r in p.top_components]
         lines.append("  top components: " + ", ".join(parts))
     for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
-        lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(c.message, TITLE_CHARS)}")
+        lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(llm_safe(c.message), TITLE_CHARS)}")
     if p.other_matches:
         others = ", ".join(_person(reg, m) for m in p.other_matches)
         lines.append(f"  Note: the name lookup also matched {others}. Mention this ambiguity.")
@@ -276,7 +291,7 @@ def render_pr(pr: PullRequestHit, reg: TagRegistry) -> list[str]:
     status = f"merged {_date(pr.merged_at)}" if pr.merged_at else f"opened {_date(pr.created_at)}, not merged"
     components = ", ".join(_component(reg, k) for k in pr.component_keys)
     lines = [
-        f'- [{tag}] #{pr.number} "{clip(pr.title, TITLE_CHARS)}" by {_person(reg, pr.author)}, '
+        f'- [{tag}] #{pr.number} "{clip(llm_safe(pr.title), TITLE_CHARS)}" by {_person(reg, pr.author)}, '
         f"{status} (similarity {pr.similarity:.2f})" + (f" → {components}" if components else "")
     ]
     # One line per reviewer, listing all their review states in order.
@@ -291,7 +306,7 @@ def render_pr(pr: PullRequestHit, reg: TagRegistry) -> list[str]:
     else:
         lines.append("  reviews: none")
     if pr.summary:
-        lines.append(f"  summary: {clip(pr.summary, SUMMARY_CHARS)}")
+        lines.append(f"  summary: {clip(llm_safe(pr.summary), SUMMARY_CHARS)}")
     return lines
 
 
@@ -303,9 +318,9 @@ def render_commit(c: CommitHit, reg: TagRegistry) -> list[str]:
         f"(similarity {c.similarity:.2f})" + (f" → {components}" if components else "")
     ]
     if c.summary:
-        lines.append(f"  summary: {clip(c.summary, SUMMARY_CHARS)}")
+        lines.append(f"  summary: {clip(llm_safe(c.summary), SUMMARY_CHARS)}")
     else:
-        lines.append(f"  message: {clip(c.message, SUMMARY_CHARS)}")
+        lines.append(f"  message: {clip(llm_safe(c.message), SUMMARY_CHARS)}")
     if c.file_keys:
         files = [f"[{reg.tag('file', k, _local(k))}] {_local(k)}" for k in c.file_keys[:FILES_PER_COMMIT]]
         extra = len(c.file_keys) - FILES_PER_COMMIT
@@ -315,7 +330,7 @@ def render_commit(c: CommitHit, reg: TagRegistry) -> list[str]:
 
 def render_row(row: dict[str, Any], index: int, reg: TagRegistry) -> list[str]:
     """`index` is the row's 1-based position in the query result; rows have no real ID."""
-    body = clip(json.dumps(row, separators=(",", ":"), default=str), ROW_CHARS)
+    body = clip(llm_safe(json.dumps(row, separators=(",", ":"), default=str)), ROW_CHARS)
     tag = reg.tag("row", str(index), clip(body, TITLE_CHARS))
     return [f"- [{tag}] {body}"]
 

@@ -16,7 +16,6 @@ message. Each batch is saved on its own, so a run can be stopped and restarted.
 import argparse
 import json
 import os
-import re
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -24,11 +23,10 @@ from dataclasses import dataclass
 from langchain_core.embeddings import Embeddings
 
 from app.config import load_local_env
+from app.llm.context_assembly import llm_safe
 from app.llm.embedding_provider import BATCH_SIZE, DEFAULT_MODEL, get_embedder
 
 MAX_TEXT_CHARS = 2000  # the gist of a commit is at the start; keeps requests small
-TRAILER_RE = re.compile(r"^\s*(co-authored-by|signed-off-by|reviewed-by|acked-by|change-id)\s*:.*$",
-                        re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -74,16 +72,18 @@ def summary_from_llm_data(raw: str | None) -> str | None:
 
 
 def clean_message(message: str) -> str:
-    """Drop git trailers (Co-authored-by, Signed-off-by, ...), collapse whitespace, cap the length."""
-    without_trailers = TRAILER_RE.sub("", message or "")
-    return " ".join(without_trailers.split())[:MAX_TEXT_CHARS]
+    """Drop git trailers (Co-authored-by, ...) and email addresses, collapse whitespace, cap the length.
+
+    The text is sent to an outside embedding service, so it gets the same treatment as LLM context.
+    """
+    return " ".join(llm_safe(message).split())[:MAX_TEXT_CHARS]
 
 
 def choose_text(message: str, llm_data: str | None) -> tuple[str, str] | None:
     """(source, text) to embed: the LLM summary if present, else the cleaned message, else None."""
     summary = summary_from_llm_data(llm_data)
     if summary:
-        return "summary", " ".join(summary.split())[:MAX_TEXT_CHARS]
+        return "summary", " ".join(llm_safe(summary).split())[:MAX_TEXT_CHARS]
     text = clean_message(message)
     return ("message", text) if text else None
 
