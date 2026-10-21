@@ -30,7 +30,7 @@ import time
 from typing import List, Literal
 
 import psycopg2
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
 
@@ -150,11 +150,19 @@ def build_prompt(message, additions, deletions, files, pr=None, author_comments=
 
 
 def analyze(chain, prompt, retries=3):
+    messages = [("system", SYSTEM), ("human", prompt)]
     for attempt in range(retries):
         try:
-            result = chain.invoke([("system", SYSTEM), ("human", prompt)])
-            return result.model_dump()
-        except Exception as e:  # rate limits, transient errors, bad output
+            return chain.invoke(messages).model_dump()
+        except ValidationError as e:
+            # The model answered but left out or mangled a field. At temperature 0 the same
+            # request gets the same answer, so tell it what was wrong before retrying.
+            problems = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())
+            print(f"    retry with feedback ({problems})")
+            messages = [("system", SYSTEM), ("human", prompt + (
+                f"\n\nYour previous answer was invalid ({problems}). "
+                "Return every field: summary, task, category, priority and skills."))]
+        except Exception as e:  # rate limits, transient errors
             wait = 2 ** attempt
             print(f"    retry in {wait}s ({type(e).__name__}: {e})")
             time.sleep(wait)
