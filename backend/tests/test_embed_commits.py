@@ -9,18 +9,17 @@ from ingestion import embed_commits as job
 from ingestion.embed_commits import (
     MAX_TEXT_CHARS,
     CommitRow,
-    choose_text,
-    clean_message,
     plan_work,
     run,
     summary_from_llm_data,
+    text_to_embed,
 )
 
 MODEL = "openai/text-embedding-3-small"
 
 
-def row(id, message="Fix retry backoff", llm_data=None, model=None, source=None, has=False):
-    return CommitRow(id, message, llm_data, model, source, has)
+def row(id, llm_data=None, model=None, has=False):
+    return CommitRow(id, llm_data, model, has)
 
 
 def summary(text):
@@ -42,53 +41,44 @@ def test_summary_from_llm_data(raw, expected):
     assert summary_from_llm_data(raw) == expected
 
 
-def test_clean_message_drops_trailers_and_collapses_whitespace():
-    message = ("Update sponsor tagline\n\nMatches the new positioning.\n\n"
-               "Co-Authored-By: Claude <noreply@anthropic.com>\nSigned-off-by: Dev <dev@example.com>\n")
-    assert clean_message(message) == "Update sponsor tagline Matches the new positioning."
+def test_text_to_embed_is_the_summary_with_emails_hidden():
+    assert text_to_embed(summary("Lets  dev.name+git@corp.example.com\nlog in")) == "Lets [email] log in"
 
 
-def test_clean_message_hides_emails_anywhere_in_the_text():
-    assert clean_message("Fix login, thanks dev.name+git@corp.example.com!") == "Fix login, thanks [email]!"
+def test_text_to_embed_caps_length():
+    assert len(text_to_embed(summary("word " * 2000))) == MAX_TEXT_CHARS
 
 
-def test_clean_message_caps_length():
-    assert len(clean_message("word " * 2000)) == MAX_TEXT_CHARS
-
-
-def test_choose_text_prefers_summary_then_message():
-    assert choose_text("Fix bug", summary("Fixes the retry loop")) == ("summary", "Fixes the retry loop")
-    assert choose_text("Fix bug", None) == ("message", "Fix bug")
-    assert choose_text("Fix bug", "garbage") == ("message", "Fix bug")
-    assert choose_text("  \n Signed-off-by: A <a@b.c>\n", None) is None
+@pytest.mark.parametrize("raw", [None, "", "not json", json.dumps({"task": "x"})])
+def test_text_to_embed_without_a_summary_is_none(raw):
+    assert text_to_embed(raw) is None
 
 
 # --- Deciding what needs work ---------------------------------------------------------
 
-def test_plan_skips_up_to_date_and_picks_the_rest():
+def test_plan_embeds_summaries_and_skips_the_rest():
     rows = [
-        row(1),                                                              # never embedded
-        row(2, model=MODEL, source="message", has=True),                     # current: skip
-        row(3, llm_data=summary("Adds caching"), model=MODEL, source="message", has=True),  # summary arrived
-        row(4, model="old/model", source="message", has=True),               # model changed
-        row(5, message="   "),                                               # nothing to embed
-        row(6, llm_data=summary("Adds caching"), model=MODEL, source="summary", has=True),  # current: skip
+        row(1, llm_data=summary("Adds caching")),                               # new summary
+        row(2, llm_data=summary("Adds caching"), model=MODEL, has=True),        # current: skip
+        row(3, llm_data=summary("Adds caching"), model="old/model", has=True),  # model changed
+        row(4),                                                                 # no summary yet
+        row(5, llm_data="not json"),                                            # no usable summary
     ]
     plan = plan_work(rows, MODEL)
-    assert [(w.commit_id, w.source) for w in plan.work] == [(1, "message"), (3, "summary"), (4, "message")]
-    assert (plan.up_to_date, plan.no_text) == (2, 1)
+    assert [(w.commit_id, w.text) for w in plan.work] == [(1, "Adds caching"), (3, "Adds caching")]
+    assert (plan.up_to_date, plan.no_summary) == (1, 2)
 
 
 def test_plan_redo_and_limit():
-    rows = [row(i, model=MODEL, source="message", has=True) for i in range(1, 6)]
+    rows = [row(i, llm_data=summary(f"Change {i}"), model=MODEL, has=True) for i in range(1, 6)]
     assert plan_work(rows, MODEL).work == []
     assert [w.commit_id for w in plan_work(rows, MODEL, redo=True, limit=2).work] == [1, 2]
 
 
-def test_plan_with_garbage_llm_data_does_not_re_embed_forever():
-    # llm_data that is not JSON keeps the message as the source, so the commit stays up to date
-    rows = [row(1, llm_data="not json", model=MODEL, source="message", has=True)]
-    assert plan_work(rows, MODEL).work == []
+def test_redo_still_skips_commits_without_a_summary():
+    rows = [row(1, model=MODEL, has=True), row(2, llm_data=summary("Adds caching"), model=MODEL, has=True)]
+    plan = plan_work(rows, MODEL, redo=True)
+    assert [w.commit_id for w in plan.work] == [2] and plan.no_summary == 1
 
 
 # --- Running it (fake database functions, fake embedder) ------------------------------
@@ -103,18 +93,18 @@ class FakeTable:
 
     def save(self, updates):
         self.saves.append(updates)
-        for vector, model, source, commit_id in updates:
+        for vector, model, commit_id in updates:
             old = self.rows[commit_id]
-            self.rows[commit_id] = CommitRow(old.id, old.message, old.llm_data, model, source, True)
+            self.rows[commit_id] = CommitRow(old.id, old.llm_data, model, True)
 
 
 def test_run_embeds_in_batches_and_second_run_has_nothing_to_do():
-    table = FakeTable([row(i, message=f"commit {i}") for i in range(1, 6)])
+    table = FakeTable([row(i, llm_data=summary(f"Change {i}")) for i in range(1, 6)])
     lines = []
     run(table.fetch, table.save, FakeEmbedder(dimensions=8), model=MODEL, batch_size=2, out=lines.append)
     assert [len(batch) for batch in table.saves] == [2, 2, 1]
-    vector, model, source, commit_id = table.saves[0][0]
-    assert (len(vector), model, source, commit_id) == (8, MODEL, "message", 1)
+    vector, model, commit_id = table.saves[0][0]
+    assert (len(vector), model, commit_id) == (8, MODEL, 1)
     assert "Done: 5 commits embedded" in lines[-1]
 
     lines.clear()
@@ -123,8 +113,16 @@ def test_run_embeds_in_batches_and_second_run_has_nothing_to_do():
     assert lines[-1] == "Nothing to do."
 
 
+def test_run_reports_commits_waiting_for_a_summary():
+    table = FakeTable([row(1), row(2, llm_data=summary("Adds caching"))])
+    lines = []
+    run(table.fetch, table.save, FakeEmbedder(dimensions=8), model=MODEL, out=lines.append)
+    assert "waiting for a summary: 1 (run enrich.py first)" in lines[1]
+    assert [commit_id for _, _, commit_id in table.saves[0]] == [2]
+
+
 def test_dry_run_never_embeds_or_saves():
-    table = FakeTable([row(1), row(2)])
+    table = FakeTable([row(1, llm_data=summary("Adds caching")), row(2, llm_data=summary("Fixes retries"))])
     lines = []
     run(table.fetch, table.save, None, model=MODEL, dry_run=True, out=lines.append)
     assert table.saves == []
@@ -168,9 +166,9 @@ def test_against_a_throwaway_postgres_database():
             fetch, save = job.postgres_io(conn)
             run(fetch, save, FakeEmbedder(dimensions=8), model="fake", out=lambda line: None)
             stored = conn.execute(
-                "SELECT sha, embedding_source, embedding_model, array_length(embedding, 1) FROM commits ORDER BY sha"
+                "SELECT sha, embedding_model, array_length(embedding, 1) FROM commits ORDER BY sha"
             ).fetchall()
-            assert stored == [("a" * 40, "message", "fake", 8), ("b" * 40, "summary", "fake", 8)]
+            assert stored == [("a" * 40, None, None), ("b" * 40, "fake", 8)]
             assert run(fetch, save, FakeEmbedder(dimensions=8), model="fake", out=lambda line: None).work == []
     finally:
         with psycopg.connect(admin_dsn, autocommit=True) as admin:
