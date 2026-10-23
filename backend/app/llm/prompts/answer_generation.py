@@ -1,16 +1,17 @@
 """Answer a question from the assembled context: the prompt and the citation check.
 
-Structure: system rules, one worked example (context + question -> ideal tagged
-answer), then the real context and question. The context is filled in as a
-template value, so braces inside it (e.g. JSON query rows) are passed through
-literally.
+Structure: system rules ending with one worked example (made-up context, question
+and ideal tagged answer), then the real context and question. The example is part
+of the system message, not earlier chat turns, so the model never takes it for an
+answer it already gave. The context is filled in as a template value, so braces
+inside it (e.g. JSON query rows) are passed through literally.
 """
 
 import logging
 import re
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.llm.context_assembly import TAG_PREFIX, AssembledContext, Citation
@@ -43,7 +44,9 @@ score is fine.
 - Do not present bots as experts.
 - Refer to people by name. Do not assume anyone's pronouns or gender.
 - Be concise: a few sentences or a short list. Name people, components and files \
-in words and add the tags, rather than writing tags alone."""
+in words and add the tags, rather than writing tags alone.
+- Tags are numbered afresh for each question: a tag means only what the context \
+in the latest message says. Never mention the example below or compare tags with it."""
 
 USER_TEMPLATE = "Context:\n{context}\n\nQuestion: {question}"
 
@@ -66,10 +69,19 @@ EXAMPLE_ANSWER = (
     "reviewing cache changes (2 reviews, no commits)."
 )
 
+EXAMPLE_BLOCK = f"""\
+Example of a good answer. The context and people in it are made up for illustration; \
+they are not part of this conversation.
+
+Example context:
+{EXAMPLE_CONTEXT}
+
+Example question: {EXAMPLE_QUESTION}
+
+Example answer: {EXAMPLE_ANSWER}"""
+
 ANSWER_PROMPT = ChatPromptTemplate.from_messages([
-    SystemMessage(content=SYSTEM_PROMPT),
-    HumanMessage(content=USER_TEMPLATE.format(context=EXAMPLE_CONTEXT, question=EXAMPLE_QUESTION)),
-    AIMessage(content=EXAMPLE_ANSWER),
+    SystemMessage(content=f"{SYSTEM_PROMPT}\n\n{EXAMPLE_BLOCK}"),
     ("human", USER_TEMPLATE),
 ])
 
