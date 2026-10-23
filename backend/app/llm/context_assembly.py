@@ -218,8 +218,13 @@ def _component(reg: TagRegistry, component_key: str) -> str:
     return f"[{tag}] {_local(component_key)}"
 
 
+def _subject(message: str) -> str:
+    """A commit message's first line; the body and trailers below it are too long for a title."""
+    return next((line for line in message.splitlines() if line.strip()), "")
+
+
 def _commit_tag(reg: TagRegistry, commit: CommitRef) -> str:
-    return reg.tag("commit", commit.sha, clip(commit.message, TITLE_CHARS))
+    return reg.tag("commit", commit.sha, clip(_subject(commit.message), TITLE_CHARS))
 
 
 def _topic_suffix(topic: str | None) -> str:

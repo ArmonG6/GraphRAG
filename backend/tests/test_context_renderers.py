@@ -77,6 +77,13 @@ def test_commit_without_summary_falls_back_to_message():
     assert ctx.render_commit(hit, TagRegistry())[1] == "  message: Add LRU cache for product lookups"
 
 
+def test_commit_title_is_only_the_subject_line():
+    reg = TagRegistry()
+    message = "Add LRU cache (#12)\n\n* test\n* fix lint\n\nCo-authored-by: Sam Lee <sam@example.com>"
+    ctx.render_commit(_hit("Add LRU").model_copy(update={"message": message}), reg)
+    assert reg.citations["Commit1"].title == "Add LRU cache (#12)"
+
+
 def test_files_are_capped_per_commit():
     keys = [f"acme/shop:cache/f{i}.py" for i in range(5)]
     hit = _hit("Add LRU").model_copy(update={"file_keys": keys})
