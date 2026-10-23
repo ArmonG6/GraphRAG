@@ -142,7 +142,7 @@ def test_rendering_is_deterministic():
 
 def test_llm_safe_drops_trailers_and_hides_emails():
     text = ("Add docs about auto detection (#64)\n\nSigned-off-by: Mehdy <mehdy@example.com>\n"
-            "Co-Authored-By: Claude <noreply@anthropic.com>\nQuestions to first.last@corp.example.org")
+            "Co-Authored-By: Sam Lee <sam@example.com>\nQuestions to first.last@corp.example.org")
     safe = ctx.llm_safe(text)
     assert "@" not in safe and "Signed-off-by" not in safe and "Co-Authored-By" not in safe
     assert "Questions to [email]" in safe and "Add docs about auto detection (#64)" in safe

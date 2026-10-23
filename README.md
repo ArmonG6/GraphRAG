@@ -11,20 +11,22 @@ captures the structure of the code. A chat interface uses GraphRAG to answer que
 ## How it works
 
 ```
-GitHub repo -> ingestion (Postgres) -> LLM summaries -> graph load (Neo4j) -> GraphRAG chat
+GitHub repo -> ingestion (Postgres) -> LLM summaries -> embeddings -> graph load (Neo4j) -> GraphRAG chat
 ```
 
 1. **Ingest** commits, file changes, diffs and contributors into PostgreSQL.
 2. **Enrich** each commit with an LLM summary, component, category, priority and skills.
-3. **Load** the data into a Neo4j graph (users, repositories, commits, files and their relationships).
-4. **Answer** questions through a chat interface that retrieves from the graph and the database.
+3. **Embed** each commit's summary as a vector, so topics can be searched by meaning.
+4. **Load** the data into a Neo4j graph (users, repositories, commits, files and their relationships),
+   with a vector index on the commit embeddings.
+5. **Answer** questions through a chat interface that retrieves from the graph and the database.
 
 ## Repository layout
 
 | Folder | Contents |
 |--------|----------|
-| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion and LLM enrichment. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
-| `backend/retrieval/` | Reads the data: read-only Cypher runner, vector search and graph traversal over Neo4j (currently answered from stub data until the graph loader exists). |
+| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, commit embeddings and the Neo4j vector index. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
+| `backend/retrieval/` | Reads the data: read-only Cypher runner, topic search over the commit embeddings and graph traversal over Neo4j. Answers from stub data unless `RETRIEVAL_BACKEND=neo4j`. |
 | `backend/app/` | LLM agent steps: query classification, context assembly and answer generation with citation checking. |
 | `backend/tests/` | Tests for retrieval and the LLM steps. |
 | `frontend/` | Chat interface. |
@@ -52,8 +54,9 @@ Running the data pipeline on a repository. Full setup and troubleshooting are in
 
 ### Run the chat app
 
-The frontend calls `POST /chat` on the backend API. Retrieval still answers from the stub data in
-`backend/retrieval/stub_data.py` (a fake `acme/shop` repo), not from the ingested repo.
+The frontend calls `POST /chat` on the backend API. By default retrieval answers from the stub data
+in `backend/retrieval/stub_data.py` (a fake `acme/shop` repo); [Run on real data](#run-on-real-data)
+switches it to the ingested repo.
 
 ```
 # terminal 1: the API, using any OpenRouter model
@@ -78,6 +81,34 @@ VITE_USE_MOCK=false VITE_API_URL=https://$CODESPACE_NAME-8000.app.github.dev npm
 Then set port 8000 to Public in the Ports tab while testing (a 401 in the browser console means it
 is still Private), and set it back to Private afterwards: anyone with the URL can spend your key.
 
+### Run on real data
+
+Topic questions such as "Who worked on Jira API token authentication?" can be answered from the
+ingested repo through Neo4j. Person and expert questions still need components and expertise
+scores, which are not built yet.
+
+1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
+2. Ingest and enrich the repo (see [Getting started](#getting-started)). A database created before
+   the embedding columns existed gets them from
+   `backend/ingestion/migrations/001_add_commit_embeddings.sql`, which drops nothing.
+3. From `backend/`, embed each commit's summary (add `--dry-run` first to see what it would do, at no cost):
+   ```
+   python -m ingestion.embed_commits
+   ```
+4. Load the data into Neo4j with the graph loader (`feature/neo4j-import`), then create and check
+   the vector index:
+   ```
+   python -m ingestion.neo4j_setup
+   ```
+5. Check one topic search, printing every stage up to the answer:
+   ```
+   python -m app.llm.chain --neo4j "Jira API token authentication"
+   ```
+6. Start the API with the settings from `backend/.env`, then the frontend as above:
+   ```
+   uvicorn app.api:app --port 8000 --env-file .env
+   ```
+
 ### Run the backend tests
 
 
@@ -95,11 +126,11 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 ## Status
 
 - Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
-  comment ingestion, LLM commit enrichment (tested on todocheck), the question-answering pipeline,
-  and the chat UI talking to it through `POST /chat`.
+  comment ingestion, LLM commit enrichment (tested on todocheck), commit embeddings with topic search
+  over Neo4j, the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
 - In progress: Neo4j graph loader (`feature/neo4j-import`).
-- Planned: real retrieval from Neo4j (currently stub data), components and expertise scoring,
-  embeddings for topic search, loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
+- Planned: components and expertise scoring (needed for person and expert questions on real data),
+  loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
 
 ## Team
 

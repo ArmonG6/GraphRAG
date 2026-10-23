@@ -11,6 +11,9 @@ All commands below are run from this folder (`backend/ingestion/`).
 | `schema.sql` | Creates the tables. **Drops existing tables first**, so running it wipes the data. |
 | `ingest.py` | Pulls commits, parents, files and patches (PyDriller) plus users, contributors, commit-to-account links and pull requests with their commits, reviews and comments (GitHub API). Also matches commits with no linked GitHub account to the right person by author name. |
 | `enrich.py` | Fills `commits.llm_data` with an LLM summary, task, category, priority and skills for every commit where it is still NULL. |
+| `embed_commits.py` | Embeds each commit's LLM summary for topic search and stores it in `commits.embedding`. Commits without a summary wait for `enrich.py`. Run from `backend/`: `python -m ingestion.embed_commits` (`--dry-run` shows the plan at no cost). |
+| `neo4j_setup.py` | Creates and checks the Neo4j vector index on the commit embeddings, after the graph is loaded. Run from `backend/`: `python -m ingestion.neo4j_setup`. |
+| `migrations/` | Changes for databases that already hold data. `001_add_commit_embeddings.sql` adds the embedding columns without dropping anything. |
 
 ## One-time setup
 
