@@ -1,6 +1,6 @@
 import re
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.llm.context_assembly import TAG_PATTERN
 from app.llm.prompts.answer_generation import ANSWER_PROMPT, EXAMPLE_ANSWER, EXAMPLE_CONTEXT, SYSTEM_PROMPT
@@ -18,11 +18,12 @@ def test_inputs_are_context_and_question():
     assert sorted(ANSWER_PROMPT.input_variables) == ["context", "question"]
 
 
-def test_structure_is_system_example_then_real_question():
-    system, example_q, example_a, real = _render()
-    assert isinstance(system, SystemMessage)
-    assert isinstance(example_q, HumanMessage) and isinstance(example_a, AIMessage)
-    assert isinstance(real, HumanMessage)
+def test_example_is_part_of_the_rules_not_an_earlier_chat_turn():
+    # As an earlier assistant turn, the model took the example for its own previous answer.
+    system, real = _render()
+    assert isinstance(system, SystemMessage) and isinstance(real, HumanMessage)
+    assert EXAMPLE_CONTEXT in system.content and EXAMPLE_ANSWER in system.content
+    assert "made up" in system.content
 
 
 def test_context_and_question_reach_the_final_message():
@@ -38,7 +39,7 @@ def test_braces_in_context_pass_through_literally():
 def test_key_rules_are_present():
     for rule in ("Use only facts from the context", "cite the tag", "Never mention a person",
                  "say so plainly", "Never judge or rank", "Do not present bots as experts",
-                 "Do not assume anyone's pronouns"):
+                 "Do not assume anyone's pronouns", "Tags are numbered afresh for each question"):
         assert rule in SYSTEM_PROMPT
 
 

@@ -157,7 +157,62 @@ export default function App() {
   );
 }
 
-type Token = { type: "text"; text: string } | { type: "citation"; citation: Citation };
+type Token = { type: "text"; text: string; bold: boolean } | { type: "citation"; citation: Citation };
+
+// The model writes light Markdown: "- " list items, **bold** and the odd "#" heading.
+// List markers become bullets and heading marks are dropped; line breaks are kept by
+// the .answer style. An unmatched "**" stays as text rather than bolding everything after it.
+function answerTokens(response: ChatResponse): Token[] {
+  const answer = response.answer.replace(/^#{1,6}\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ");
+  const balanced = (answer.split("**").length - 1) % 2 === 0;
+  let bold = false;
+  return splitAnswer(answer, response.citations).flatMap((part): Token[] => {
+    if (part.type === "citation") return [part];
+    const pieces = balanced ? part.text.split("**") : [part.text];
+    return pieces.flatMap((piece, i) => {
+      if (i > 0) bold = !bold;
+      return piece
+        .split(/(\s+)/)
+        .filter(Boolean)
+        .map((text): Token => ({ type: "text", text, bold }));
+    });
+  });
+}
+
+// The answer already names each person, file and component in words, so their chips
+// show only an icon; commits and PRs show their short ID.
+function ChipLabel({ citation }: { citation: Citation }) {
+  switch (citation.kind) {
+    case "commit":
+      return <>{citation.ref_id.slice(0, 7)}</>;
+    case "pr":
+      return <>#{citation.ref_id.split("#").pop()}</>;
+    case "row":
+      return <>{citation.label.replace(/^Row/, "row ")}</>;
+    default:
+      return <ChipIcon kind={citation.kind} />;
+  }
+}
+
+function ChipIcon({ kind }: { kind: "contributor" | "component" | "file" }) {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden>
+      {kind === "contributor" ? (
+        <>
+          <circle cx="8" cy="5" r="2.75" />
+          <path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5" />
+        </>
+      ) : kind === "file" ? (
+        <>
+          <path d="M4 1.75h5l3 3v9.5H4z" />
+          <path d="M9 1.75v3h3" />
+        </>
+      ) : (
+        <path d="M1.75 4.25h4.5l1.5 1.5h6.5v8H1.75z" />
+      )}
+    </svg>
+  );
+}
 
 const TOKENS_PER_TICK = 2;
 const TICK_MS = 35;
@@ -171,18 +226,7 @@ function AssistantMessage({ response, onGrow }: { response: ChatResponse; onGrow
   const omitted = Object.entries(response.omitted);
 
   // Words and whitespace become separate tokens; citations stay whole.
-  const tokens = useMemo<Token[]>(
-    () =>
-      splitAnswer(response.answer, response.citations).flatMap((part): Token[] =>
-        part.type === "text"
-          ? part.text
-              .split(/(\s+)/)
-              .filter(Boolean)
-              .map((text) => ({ type: "text", text }))
-          : [part],
-      ),
-    [response],
-  );
+  const tokens = useMemo(() => answerTokens(response), [response]);
 
   // Typewriter: reveal a couple of tokens per tick until the answer is complete.
   const [shown, setShown] = useState(() => (prefersReducedMotion() ? tokens.length : 0));
@@ -215,15 +259,20 @@ function AssistantMessage({ response, onGrow }: { response: ChatResponse; onGrow
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) =>
             token.type === "text" ? (
-              <span key={i}>{token.text}</span>
+              token.bold ? (
+                <strong key={i}>{token.text}</strong>
+              ) : (
+                <span key={i}>{token.text}</span>
+              )
             ) : (
               <button
                 key={i}
-                className={`chip${selectedId === token.citation.ref_id ? " active" : ""}`}
+                className={`chip chip-${token.citation.kind}${selectedId === token.citation.ref_id ? " active" : ""}`}
                 onClick={() => toggle(token.citation.ref_id)}
-                title={token.citation.ref_id}
+                title={token.citation.title}
+                aria-label={`${token.citation.kind}: ${token.citation.title}`}
               >
-                {token.citation.title}
+                <ChipLabel citation={token.citation} />
               </button>
             ),
           )}

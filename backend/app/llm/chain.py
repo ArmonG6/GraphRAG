@@ -4,8 +4,15 @@ A fixed sequence of steps (not an agent): classify the question, retrieve from
 the graph along the route the classification picks, assemble the context, and
 generate a cited answer. Each step is a node that reads the shared
 PipelineState and fills in its own part of it.
+
+Run from the backend/ folder:
+    python -m app.llm.chain                     # demo questions on the fake repo, scripted LLM
+    python -m app.llm.chain --neo4j "<topic>"   # trace a topic search on the real Neo4j graph
 """
 
+import argparse
+import os
+import sys
 from collections import Counter
 from collections.abc import Callable
 from typing import TypedDict
@@ -13,6 +20,7 @@ from typing import TypedDict
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
+from app.config import load_local_env
 from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.context_assembly import AssembledContext, assemble_context
 from app.llm.prompts.answer_generation import generate_answer
@@ -229,5 +237,63 @@ def run_demo(out: Callable[[str], None] = print) -> None:
         out("")
 
 
+# --- Trace on the real graph ----------------------------------------------------------
+
+def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> AssembledContext:
+    """Run topical retrieval and context assembly on the real graph, printing each stage.
+
+    Until a real LLM is connected this starts from a topic (normally the classifier's
+    output) and stops before the answer (the answer LLM's job). Everything in between
+    is real: embedding the topic, the vector search, the context and the graph path.
+    Expects RETRIEVAL_BACKEND=neo4j (main() sets it).
+    """
+    plan = QueryPlan(type="topical", topic_text=topic)
+    retrieved = retrieve_topical(plan)
+    hits = retrieved.get("commit_hits", [])
+    context = assemble_context(
+        topic=topic,
+        profile=retrieved.get("profile"),
+        experts=retrieved.get("experts", []),
+        pr_hits=retrieved.get("pr_hits", []),
+        commit_hits=hits,
+        notes=retrieved.get("notes", []),
+    )
+    out(f'=== Topic search on the real graph: "{topic}"')
+    out(f"Retrieved {len(hits)} commits, {len(retrieved.get('pr_hits', []))} pull requests and "
+        f"{len(retrieved.get('experts', []))} experts (PRs and experts need ingestion and graph enrichment first).")
+    for hit in hits:
+        first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
+        out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
+    out("")
+    out(f"--- Context the answer LLM would read ({len(context.text)} characters):")
+    out(context.text)
+    out("")
+    out("--- Citation lookup table (tag -> real ID):")
+    for label, citation in context.citations.items():
+        out(f"  [{label}] -> {citation.ref_id}")
+    edge_types = sorted({e.type for e in context.edges})
+    out(f"--- Graph path for the explorer: {len(context.nodes)} nodes, {len(context.edges)} edges "
+        f"({', '.join(edge_types)})")
+    out("No answer yet: the answer step needs the real LLM, which is not connected.")
+    return context
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the question-answering pipeline demo.")
+    parser.add_argument("--neo4j", metavar="TOPIC",
+                        help="trace a topic search on the real Neo4j graph (reads backend/.env)")
+    args = parser.parse_args(argv)
+    if not args.neo4j:
+        run_demo()
+        return 0
+    load_local_env()
+    os.environ["RETRIEVAL_BACKEND"] = "neo4j"
+    os.environ.setdefault("EMBEDDING_PROVIDER", "openrouter")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # some Windows consoles cannot print "→" or "·"
+    run_neo4j_trace(args.neo4j)
+    return 0
+
+
 if __name__ == "__main__":
-    run_demo()
+    sys.exit(main())

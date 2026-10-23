@@ -203,7 +203,12 @@ def test_missing_config_is_a_connection_failure(monkeypatch):
 
 # --- Optional: real Neo4j ---------------------------------------------------------
 
-@pytest.mark.skipif(not os.environ.get("NEO4J_URI"), reason="needs a running Neo4j (set NEO4J_URI etc.)")
+@pytest.mark.skipif(
+    not all(os.environ.get(v) for v in ("NEO4J_URI", "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD")),
+    reason="needs a running Neo4j and the read-only connection settings (NEO4J_URI, NEO4J_READONLY_USER, "
+           "NEO4J_READONLY_PASSWORD); on Community edition the normal login works, since the read "
+           "transaction is what blocks the write",
+)
 def test_real_server_blocks_write_that_slips_past_layer_1():
     """Layer 2/3 check: bypass the string filter and confirm Neo4j itself refuses the write."""
     from retrieval import cypher_runner

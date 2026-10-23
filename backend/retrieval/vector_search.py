@@ -3,13 +3,16 @@
 Vector search finds commits / PRs about a topic; the caller then follows the graph
 from those hits to authors, reviewers and components.
 
-STUB: similarity is currently word overlap against `retrieval.stub_data`, standing
-in for embeddings. Signatures and return models are final.
+Two data sources, chosen by RETRIEVAL_BACKEND (see retrieval/backend.py):
+  stub   (default) word overlap against the fake repo in `retrieval.stub_data`
+  neo4j  real embeddings and the vector index in the team's graph (retrieval/neo4j_search.py)
+Signatures and return models are the same either way.
 """
 
 import re
 
-from retrieval import stub_data
+from retrieval import neo4j_search, stub_data
+from retrieval.backend import use_neo4j
 from retrieval.models import CommitHit, PullRequestHit
 from retrieval.traversal import resolve_component_key
 
@@ -58,9 +61,12 @@ def search_commits_by_topic(
         CommitHits, most similar first. Empty if nothing matches or the
         component is unknown.
 
-    Real version: embed `topic`, query the Commit.embedding vector index, keep
-    non-excluded commits, then traverse MODIFIES/BELONGS_TO for files and components.
+    Real version: with RETRIEVAL_BACKEND=neo4j, embed `topic`, search the
+    commit_embedding vector index, skip merge commits, then follow MODIFIES to the
+    files and their top-level folders (components). See retrieval/neo4j_search.py.
     """
+    if use_neo4j():
+        return neo4j_search.search_commits(topic, repo=repo, component=component, limit=limit)
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
@@ -99,8 +105,11 @@ def search_prs_by_topic(
         component is unknown.
 
     Real version: embed `topic`, query the PullRequest.embedding vector index,
-    then traverse OPENED, REVIEWED, INCLUDES and the PR's components.
+    then traverse OPENED, REVIEWED, INCLUDES and the PR's components. With
+    RETRIEVAL_BACKEND=neo4j this returns no hits until pull requests are ingested.
     """
+    if use_neo4j():
+        return []  # the team's graph has no PullRequest nodes yet
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
