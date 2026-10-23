@@ -157,7 +157,27 @@ export default function App() {
   );
 }
 
-type Token = { type: "text"; text: string } | { type: "citation"; citation: Citation };
+type Token = { type: "text"; text: string; bold: boolean } | { type: "citation"; citation: Citation };
+
+// The model writes light Markdown: "- " list items, **bold** and the odd "#" heading.
+// List markers become bullets and heading marks are dropped; line breaks are kept by
+// the .answer style. An unmatched "**" stays as text rather than bolding everything after it.
+function answerTokens(response: ChatResponse): Token[] {
+  const answer = response.answer.replace(/^#{1,6}\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ");
+  const balanced = (answer.split("**").length - 1) % 2 === 0;
+  let bold = false;
+  return splitAnswer(answer, response.citations).flatMap((part): Token[] => {
+    if (part.type === "citation") return [part];
+    const pieces = balanced ? part.text.split("**") : [part.text];
+    return pieces.flatMap((piece, i) => {
+      if (i > 0) bold = !bold;
+      return piece
+        .split(/(\s+)/)
+        .filter(Boolean)
+        .map((text): Token => ({ type: "text", text, bold }));
+    });
+  });
+}
 
 // The answer already names each person, file and component in words, so their chips
 // show only an icon; commits and PRs show their short ID.
@@ -206,18 +226,7 @@ function AssistantMessage({ response, onGrow }: { response: ChatResponse; onGrow
   const omitted = Object.entries(response.omitted);
 
   // Words and whitespace become separate tokens; citations stay whole.
-  const tokens = useMemo<Token[]>(
-    () =>
-      splitAnswer(response.answer, response.citations).flatMap((part): Token[] =>
-        part.type === "text"
-          ? part.text
-              .split(/(\s+)/)
-              .filter(Boolean)
-              .map((text) => ({ type: "text", text }))
-          : [part],
-      ),
-    [response],
-  );
+  const tokens = useMemo(() => answerTokens(response), [response]);
 
   // Typewriter: reveal a couple of tokens per tick until the answer is complete.
   const [shown, setShown] = useState(() => (prefersReducedMotion() ? tokens.length : 0));
@@ -250,7 +259,11 @@ function AssistantMessage({ response, onGrow }: { response: ChatResponse; onGrow
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) =>
             token.type === "text" ? (
-              <span key={i}>{token.text}</span>
+              token.bold ? (
+                <strong key={i}>{token.text}</strong>
+              ) : (
+                <span key={i}>{token.text}</span>
+              )
             ) : (
               <button
                 key={i}
