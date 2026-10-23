@@ -21,12 +21,27 @@
 --     (:Commit)-[:MODIFIES {status, additions, deletions}]->(:File)
 --                                                    commit_files
 --     (:File)-[:IN]->(:Repository)                   files.repository_id
+--
+--   Pull requests (not loaded into Neo4j yet; suggested mapping):
+--     pull_requests -> (:PullRequest)
+--     (:User)-[:OPENED]->(:PullRequest)              pull_requests.author_id
+--     (:PullRequest)-[:IN]->(:Repository)            pull_requests.repository_id
+--     (:PullRequest)-[:INCLUDES]->(:Commit)          pull_request_commits (matched on sha)
+--     (:PullRequest)-[:MERGED_AS]->(:Commit)         pull_requests.merge_commit_sha (matched on sha)
+--     (:User)-[:REVIEWED {state, submitted_at}]->(:PullRequest)
+--                                                    pull_request_reviews
+--     (:User)-[:COMMENTED_ON {kind, path}]->(:PullRequest)
+--                                                    pull_request_comments
 -- =====================================================================
 
 BEGIN;
 
 -- Will need to be modified to not drop tables after testing is complete
 
+DROP TABLE IF EXISTS pull_request_comments;
+DROP TABLE IF EXISTS pull_request_reviews;
+DROP TABLE IF EXISTS pull_request_commits;
+DROP TABLE IF EXISTS pull_requests;
 DROP TABLE IF EXISTS commit_files;
 DROP TABLE IF EXISTS commit_parents;
 DROP TABLE IF EXISTS files;
@@ -163,4 +178,90 @@ CREATE TABLE commit_files (
 
 CREATE INDEX idx_commit_files_file ON commit_files (file_id);
 
-COMMIT;
+-- ---------------------------------------------------------------------
+-- Pull requests, their reviews and comments (GitHub API).
+--
+-- id is GitHub's id. author_id / reviewer_id are NULL when the account was
+-- deleted (GitHub shows it as "ghost").
+--
+-- pull_request_commits.sha is not a foreign key: a PR can list commits that
+-- were never ingested (force-pushed away, or outside the SINCE range).
+-- Join on (repository_id, sha) to commits, like commit_parents.
+--
+-- Squash- and rebase-merged PRs: the branch commits never reach the default
+-- branch, so pull_request_commits matches nothing in commits. The commit that
+-- did land is merge_commit_sha. To find the commits a merged PR produced,
+-- use both: pull_request_commits for merge commits, merge_commit_sha for squashes.
+--
+-- Reviews keep only submitted states. PENDING (an unsubmitted draft review)
+-- is skipped.
+--
+-- Comments come in two kinds:
+--   conversation  general comments on the PR page (GitHub's "issue comments")
+--   review        comments on a line of the diff; path is the file, and
+--                 review_id the review they were part of
+-- The two kinds have separate GitHub id ranges, so the key is (kind, github_id).
+--
+-- llm_data is reserved for an LLM summary of the PR, like commits.llm_data.
+-- ---------------------------------------------------------------------
+CREATE TABLE pull_requests (
+    id                BIGINT PRIMARY KEY,
+    repository_id     BIGINT NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    number            INTEGER NOT NULL,
+    title             TEXT NOT NULL,
+    body              TEXT,
+    state             VARCHAR(10) NOT NULL CHECK (state IN ('open', 'closed')),
+    draft             BOOLEAN NOT NULL DEFAULT FALSE,
+    author_id         BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    created_at        TIMESTAMPTZ NOT NULL,
+    closed_at         TIMESTAMPTZ,
+    merged_at         TIMESTAMPTZ,                       -- NULL if closed without merging, or still open
+    merge_commit_sha  VARCHAR(64),
+    html_url          TEXT,
+    llm_data          TEXT,
+    UNIQUE (repository_id, number)
+);
+
+CREATE INDEX idx_pull_requests_author ON pull_requests (author_id);
+
+CREATE TABLE pull_request_commits (
+    pull_request_id  BIGINT NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    sha              VARCHAR(64) NOT NULL,
+    PRIMARY KEY (pull_request_id, sha)
+);
+
+CREATE INDEX idx_pr_commits_sha ON pull_request_commits (sha);
+
+CREATE TABLE pull_request_reviews (
+    id               BIGINT PRIMARY KEY,
+    pull_request_id  BIGINT NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    reviewer_id      BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    state            VARCHAR(20) NOT NULL
+                     CHECK (state IN ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED')),
+    body             TEXT,
+    commit_sha       VARCHAR(64),                        -- the PR head when the review was submitted
+    submitted_at     TIMESTAMPTZ,
+    html_url         TEXT
+);
+
+CREATE INDEX idx_pr_reviews_pr       ON pull_request_reviews (pull_request_id);
+CREATE INDEX idx_pr_reviews_reviewer ON pull_request_reviews (reviewer_id);
+
+CREATE TABLE pull_request_comments (
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    github_id        BIGINT NOT NULL,
+    kind             VARCHAR(15) NOT NULL CHECK (kind IN ('conversation', 'review')),
+    pull_request_id  BIGINT NOT NULL REFERENCES pull_requests (id) ON DELETE CASCADE,
+    author_id        BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    review_id        BIGINT,                             -- review comments only; not a FK (PENDING reviews are skipped)
+    path             TEXT,                               -- review comments only
+    body             TEXT NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL,
+    html_url         TEXT,
+    UNIQUE (kind, github_id)
+);
+
+CREATE INDEX idx_pr_comments_pr     ON pull_request_comments (pull_request_id);
+CREATE INDEX idx_pr_comments_author ON pull_request_comments (author_id);
+
+COMMIT;
