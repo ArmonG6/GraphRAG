@@ -85,7 +85,8 @@ is still Private), and set it back to Private afterwards: anyone with the URL ca
 
 Topic questions such as "Who worked on Jira API token authentication?" can be answered from the
 ingested repo through Neo4j. Person and expert questions still need components and expertise
-scores, which are not built yet.
+scores, which are not built yet. For a complete setup from scratch, with every command, see
+[`docs/local-setup.md`](docs/local-setup.md).
 
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
 2. Ingest and enrich the repo (see [Getting started](#getting-started)). A database created before

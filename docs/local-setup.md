@@ -1,0 +1,248 @@
+# Local setup: run the app on real data
+
+This guide sets everything up on your own machine, so the chat app answers questions about a real
+GitHub repository using the real LLM:
+
+```
+GitHub repo -> Postgres -> LLM summaries -> embeddings -> Neo4j -> chat API -> chat UI
+```
+
+The example repository is `presmihaylov/todocheck` (about 180 commits). The first run takes about
+30 minutes, mostly downloads and waiting for summaries, and costs about 7 cents of OpenRouter credit.
+
+Where PowerShell (Windows) and bash (macOS, Linux, Codespaces) need different commands, both are
+shown. Run commands from the repository's root folder unless a step says otherwise.
+
+## 1. Install the tools
+
+| Tool | Tested with | Used for |
+|------|-------------|----------|
+| Git | 2.46 | getting the code; ingestion reads the repo's history with it |
+| Python | 3.11 | the backend and ingestion |
+| Node.js | 20 | the chat UI |
+| Docker Desktop | 29 | runs Postgres and Neo4j, so you don't install either |
+
+You also need two keys of your own. Never share them or commit them.
+
+- **OpenRouter key:** on openrouter.ai, switch to the CGI-Pitt-Capstone organization (top left),
+  open **Keys**, create a key and give it a credit limit. The key is shown only once.
+- **GitHub token:** on GitHub, open **Settings → Developer settings → Personal access tokens** and
+  generate a token. No extra permissions are needed for a public repository. Ingesting pull
+  requests takes about 4 GitHub requests each, more than the 60 an hour allowed without a token.
+
+## 2. Get the code and install the packages
+
+```
+git clone https://github.com/ArmonG6/GraphRAG.git
+cd GraphRAG
+python -m venv backend/.venv
+```
+
+Activate the virtual environment. Do this in every new terminal that runs backend commands.
+
+```powershell
+backend\.venv\Scripts\Activate.ps1
+```
+```bash
+source backend/.venv/bin/activate          # Git Bash on Windows: source backend/.venv/Scripts/activate
+```
+
+If PowerShell refuses to run `Activate.ps1`, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+once and try again. Then install the backend and frontend packages:
+
+```
+pip install -r backend/requirements.txt
+cd frontend
+npm install
+cd ..
+```
+
+## 3. Start Postgres and Neo4j
+
+Start Postgres on port 5433, the port the ingestion scripts expect:
+
+```
+docker run -d --name rag_db -e POSTGRES_PASSWORD=postgres -p 5433:5432 -v rag_db_data:/var/lib/postgresql/data postgres:16
+```
+
+Wait about 5 seconds, then create the database and its tables:
+
+```
+docker exec rag_db psql -U postgres -c "CREATE DATABASE rag_db;"
+docker cp backend/ingestion/schema.sql rag_db:/schema.sql
+docker exec rag_db psql -U postgres -d rag_db -f /schema.sql
+```
+
+If the first command says the connection was closed, Postgres is still starting: wait a few seconds
+and run it again. On a new database, the NOTICE lines saying a table "does not exist, skipping" are
+normal. `schema.sql` drops and recreates every table, so only use it on an empty database. A
+database that already holds data gets newer columns from `backend/ingestion/migrations/` instead.
+
+In Git Bash on Windows, put `MSYS_NO_PATHCONV=1` in front of the `docker cp` and `docker exec ... -f`
+commands, because Git Bash otherwise rewrites `/schema.sql` into a Windows path. PowerShell and
+macOS or Linux terminals don't need this.
+
+Start Neo4j, choosing your own password in place of `your-password`:
+
+```
+docker run -d --name graphrag-neo4j -p 7474:7474 -p 7687:7687 -v graphrag-neo4j-data:/data -e NEO4J_AUTH=neo4j/your-password neo4j:2026.09.0
+```
+
+To look at the graph, open Neo4j Browser at http://localhost:7474 (user `neo4j`, your password).
+To look at Postgres, use pgAdmin or any other client: host `localhost`, port `5433`, user
+`postgres`, password `postgres`.
+
+## 4. Fill in `backend/.env`
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+```
+```bash
+cp backend/.env.example backend/.env
+```
+
+Open `backend/.env` and fill in your Neo4j password and your OpenRouter key. The key goes in twice,
+as `OPENROUTER_API_KEY` and `LLM_API_KEY`. `PG_DSN` already matches the Postgres from step 3. The
+file is git-ignored.
+
+## 5. Load a repository
+
+### Ingest and summarize
+
+The two ingestion scripts read their settings from the terminal rather than from `backend/.env`.
+From `backend/ingestion`:
+
+```powershell
+cd backend\ingestion
+$env:PGPASSWORD = "postgres"
+$env:ENRICH_KEY = "sk-or-..."      # your OpenRouter key
+$env:GITHUB_TOKEN = "ghp_..."      # your GitHub token
+python run.py --repo presmihaylov/todocheck --sample
+```
+```bash
+cd backend/ingestion
+export PGPASSWORD=postgres
+export ENRICH_KEY=sk-or-...         # your OpenRouter key
+export GITHUB_TOKEN=ghp_...         # your GitHub token
+python run.py --repo presmihaylov/todocheck --sample
+```
+
+`--sample` loads only the newest 5 commits and pull requests, as a quick check. Once that works,
+run the same command without `--sample` to load the whole repository. Both are safe to repeat:
+each run only does the work that is still missing.
+
+**On Windows**, ingestion saves file paths with backslashes (`checker\checker.go`), which breaks
+grouping files by folder. Fix them after every ingest:
+
+```
+docker exec rag_db psql -U postgres -d rag_db -c "UPDATE files SET path = replace(path, '\', '/') WHERE strpos(path, '\') > 0;"
+docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commit_files SET previous_filename = replace(previous_filename, '\', '/') WHERE strpos(previous_filename, '\') > 0;"
+```
+
+Also on Windows, the ingest may print a `PermissionError` about a temporary folder ending in
+`todocheck`. It's harmless: the library that reads the git history couldn't delete its temporary
+copy of the repository, and everything was still stored.
+
+### Embed, load into Neo4j and index
+
+These commands read `backend/.env`. From `backend`:
+
+```
+cd ..
+python -m ingestion.embed_commits --dry-run
+python -m ingestion.embed_commits
+```
+
+The dry run shows what would be embedded, at no cost. Commits without a summary are skipped and
+counted, so run the summaries first.
+
+Load the data into Neo4j with Armon's graph loader. Until it is merged into main, copy it from his
+branch first, and don't commit the copy:
+
+```
+git restore --source origin/feature/neo4j-import -- ingestion/sync_github_graph.py
+python ingestion/sync_github_graph.py
+python -m ingestion.neo4j_setup
+```
+
+`neo4j_setup` creates the vector index and reports how many commits are searchable. Then check one
+topic search. It prints each stage, up to where the LLM would write the answer:
+
+```
+python -m app.llm.chain --neo4j "Jira API token authentication"
+```
+
+## 6. Run the app
+
+Terminal 1, from `backend` with the virtual environment active:
+
+```
+uvicorn app.api:app --port 8000 --env-file .env
+```
+
+Terminal 2, from `frontend`: create a file named `.env.local` in the `frontend` folder containing
+the line `VITE_USE_MOCK=false`. You only do this once; it switches off the built-in fake answers and
+is git-ignored. Then:
+
+```
+npm run dev
+```
+
+Open http://localhost:5173.
+
+## 7. Check that it works
+
+Questions that work on real data (topic questions):
+
+- Who worked on Jira API token authentication?
+- Who worked on GitLab support?
+- Who added support for new programming languages?
+- Who built the option to ignore files and folders?
+
+Each answer cites real commits and people, and the graph below it shows how they connect. Click
+**Enlarge graph** to drag and zoom it.
+
+Not working yet, so don't be surprised:
+
+- **Person and expert questions** ("What has Preslav worked on?", "Who is the expert on the
+  checker component?") answer "I couldn't find anything": they need components and expertise
+  scores, which are not built yet.
+- **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
+  not used yet.
+
+The backend tests run offline, with no keys or databases needed. From `backend`:
+
+```
+pytest
+```
+
+## 8. Day to day
+
+- **After restarting your computer:** `docker start rag_db graphrag-neo4j`.
+- **After new summaries or embeddings:** run `python -m ingestion.embed_commits`, then
+  `python ingestion/sync_github_graph.py --only commits`, so Neo4j gets the new vectors.
+- **Costs on todocheck:** about 7 cents to summarize all 184 commits, under a hundredth of a cent
+  to embed them, and about a tenth of a cent per chat question.
+
+## 9. Troubleshooting
+
+- **Answers mention Ada Park, Sam Lee or an `acme/shop` repo.** That's the fake data. Check that
+  `frontend/.env.local` has `VITE_USE_MOCK=false` (restart `npm run dev` after creating it) and
+  that `backend/.env` has `RETRIEVAL_BACKEND=neo4j` (restart the API after changing it).
+- **Every question gets "I can only answer questions about this repository's contributors and
+  code".** The API is using its fake LLM. Check `LLM_PROVIDER=openrouter` and `LLM_API_KEY` in
+  `backend/.env`, and that the API was started with `--env-file .env`.
+- **Answers suddenly fail, or commands can't reach Neo4j.** Docker Desktop may have paused or
+  stopped the container. Run `docker start graphrag-neo4j`, or `docker unpause graphrag-neo4j` if
+  Docker Desktop shows it as Paused.
+- **`run.py` stops with a GitHub rate-limit message.** Set `GITHUB_TOKEN` and run it again; it
+  carries on where it stopped.
+- **`export` isn't recognized.** That's bash syntax. In PowerShell, use `$env:NAME = "value"`.
+- **`docker exec` can't find `/schema.sql`, or looks in `C:/Program Files/Git/...`.** Git Bash
+  rewrote the path. Put `MSYS_NO_PATHCONV=1` in front of the command, or run it in PowerShell.
+- **`embed_commits` reports commits "waiting for a summary".** Run `python run.py` again; it
+  retries the summaries that failed.
+- **`docker run` says the name is already in use.** The container already exists, so start it with
+  `docker start rag_db` or `docker start graphrag-neo4j` instead.
+- **A port is already in use (5433, 7474, 7687, 8000 or 5173).** Something else is running there,
+  often an earlier copy of the same server. Stop it, or start the new one on another port.
