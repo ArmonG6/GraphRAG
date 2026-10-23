@@ -213,6 +213,7 @@ textarea {
 .answer {
   margin: 0;
   line-height: 1.9;
+  white-space: pre-wrap;
 }
 
 .chip {
@@ -531,4 +532,95 @@ textarea {
   height: 9px;
   border-radius: 50%;
   background: var(--kind);
+}
+
+.graph-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+
+.graph-foot .graph-legend {
+  margin-top: 0;
+}
+
+.graph-button {
+  min-width: 34px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.graph-button:hover {
+  border-color: var(--red);
+}
+
+/* --- Enlarged graph ------------------------------------------------------- */
+
+.graph-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(24, 24, 27, 0.55);
+}
+
+.graph-modal-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(1500px, 100%);
+  height: min(960px, 100%);
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+}
+
+.graph-modal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-modal-selected {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.graph-canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  margin-top: 10px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.graph-canvas:active {
+  cursor: grabbing;
+}
+
+.graph-hint {
+  font-size: 12px;
+  color: var(--text-muted);
 }
