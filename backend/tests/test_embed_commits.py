@@ -144,7 +144,7 @@ def test_main_refuses_fake_vectors_and_missing_database(monkeypatch, capsys):
 
 # --- Optional: against a real, THROWAWAY Postgres database ------------------------------
 
-SCHEMA = Path(__file__).resolve().parents[2] / "repo ingestion" / "schema.sql"
+SCHEMA = Path(__file__).resolve().parents[1] / "ingestion" / "schema.sql"
 
 
 @pytest.mark.skipif(os.environ.get("RUN_DB_TESTS") != "1" or not os.environ.get("PG_DSN"),

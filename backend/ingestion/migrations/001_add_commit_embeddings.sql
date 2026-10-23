@@ -5,7 +5,7 @@
 -- never drops anything. Fresh setups get the same columns from schema.sql.
 --
 -- Run with:
---   psql -h localhost -U postgres -d rag_db -f "repo ingestion/migrations/001_add_commit_embeddings.sql"
+--   psql -h localhost -U postgres -d rag_db -f backend/ingestion/migrations/001_add_commit_embeddings.sql
 -- or paste it into pgAdmin's Query Tool on rag_db and press F5.
 --
 --   embedding         vector made from the commit (list of numbers; length set by the model)
