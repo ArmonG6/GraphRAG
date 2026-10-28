@@ -11,6 +11,8 @@ This module fills the CommitHit contract from it:
 Merge commits (2+ parents) are skipped: they repeat other commits' work and credit the merger.
 """
 
+import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +23,8 @@ from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME
 from retrieval.backend import get_graph_driver
 from retrieval.models import CommitHit, ContributorRef
+
+log = logging.getLogger(__name__)
 
 OVERFETCH = 4          # filters run after the vector search, so ask for more candidates than needed
 MIN_CANDIDATES = 20
@@ -138,14 +142,18 @@ def search_commits(
         return []
     repo, folder = _split_component(component, repo)
     embedder = embedder or get_embedder()
+    start = time.perf_counter()
     vector = embedder.embed_query(topic.strip())
+    log.info("   embedded the topic with %s (%.2fs)", getattr(embedder, "model", "the embedder"), time.perf_counter() - start)
     k = min(max(limit * OVERFETCH, MIN_CANDIDATES), MAX_CANDIDATES)
 
     driver = driver or get_graph_driver()
+    start = time.perf_counter()
     with driver.session(default_access_mode=READ_ACCESS) as session:
         rows = session.execute_read(
             lambda tx: [record.data() for record in tx.run(SEARCH_COMMITS, vector=vector, k=k, repo=repo)]
         )
+    searched = time.perf_counter() - start
 
     stored = {row["embedding_model"] for row in rows if row.get("embedding_model")}
     model = getattr(embedder, "model", None)
@@ -158,4 +166,5 @@ def search_commits(
     hits = [hit for hit in map(to_commit_hit, rows) if hit is not None]
     if folder:
         hits = [h for h in hits if any(key.split(":", 1)[-1] == folder for key in h.component_keys)]
+    log.info("   Neo4j vector search: %d candidates, kept the best %d (%.2fs)", len(rows), min(len(hits), limit), searched)
     return hits[:limit]
