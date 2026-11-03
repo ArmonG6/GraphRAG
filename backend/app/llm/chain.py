@@ -11,8 +11,10 @@ Run from the backend/ folder:
 """
 
 import argparse
+import logging
 import os
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable
 from typing import TypedDict
@@ -22,12 +24,14 @@ from langgraph.graph import END, START, StateGraph
 
 from app.config import load_local_env
 from app.llm.llm_provider import FakeChatModel, get_chat_model
-from app.llm.context_assembly import AssembledContext, assemble_context
-from app.llm.prompts.answer_generation import generate_answer
+from app.llm.context_assembly import AssembledContext, assemble_context, llm_safe
+from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from retrieval import traversal, vector_search
 from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit
+
+log = logging.getLogger(__name__)
 
 UNSUPPORTED_ANSWER = (
     "I can only answer questions about this repository's contributors and code, such as "
@@ -40,6 +44,9 @@ NOT_YET_ANSWER = (
 
 # Topical questions: look up experts for this many of the components the search hits touched most.
 TOPICAL_EXPERT_COMPONENTS = 2
+
+# Search hits listed in the step log; the rest are counted.
+HITS_LOGGED = 5
 
 
 class PipelineState(TypedDict, total=False):
@@ -115,6 +122,47 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
     return update
 
 
+# --- Step log -------------------------------------------------------------------------
+# One INFO line per step, so the API's terminal shows what happens behind each answer
+# (app/api.py turns it on). DEBUG adds the full text the LLM reads and writes.
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def describe_plan(plan: QueryPlan) -> str:
+    """How the classifier read the question, in one line."""
+    if plan.type == "unsupported":
+        return "not a question about this repository's contributors or code"
+    fields = [("topic", plan.topic_text), ("person", plan.person), ("component", plan.component),
+              ("repo", plan.repo), ("time", plan.time_range)]
+    kind = "topic question" if plan.type == "topical" else "graph question"
+    return ", ".join([kind, *(f'{label} "{value}"' for label, value in fields if value)])
+
+
+def _first_line(message: str) -> str:
+    lines = llm_safe(message).strip().splitlines()
+    return lines[0][:70] if lines else ""
+
+
+def _log_found(update: PipelineState, seconds: float) -> None:
+    """What a retrieval route returned, with the top search hits."""
+    found = [_plural(len(update[key]), word)
+             for key, word in (("commit_hits", "commit"), ("pr_hits", "pull request"),
+                               ("experts", "expert"), ("contributors", "contributor"))
+             if key in update]
+    if "profile" in update:
+        found.append("a profile" if update["profile"] else "no profile")
+    log.info("   found %s (%.1fs)", ", ".join(found), seconds)
+    hits = update.get("commit_hits", [])
+    for hit in hits[:HITS_LOGGED]:
+        log.info("     %.2f  %s  %s  (%s)", hit.similarity, hit.sha[:7], _first_line(hit.message), hit.author.display_name)
+    if len(hits) > HITS_LOGGED:
+        log.info("     ... and %d more", len(hits) - HITS_LOGGED)
+    for note in update.get("notes", []):
+        log.info("   note: %s", note)
+
+
 # --- Graph ----------------------------------------------------------------------------
 
 def route_after_classify(state: PipelineState) -> str:
@@ -133,7 +181,26 @@ def build_pipeline(llm: BaseChatModel):
     """Build the compiled LangGraph pipeline. `llm` is used for both classify and generate."""
 
     def classify(state: PipelineState) -> PipelineState:
-        return {"plan": classify_question(state["question"], llm)}
+        start = time.perf_counter()
+        plan = classify_question(state["question"], llm)
+        log.info("1. Classify (LLM, %.1fs): %s", time.perf_counter() - start, describe_plan(plan))
+        return {"plan": plan}
+
+    def search(state: PipelineState) -> PipelineState:
+        log.info('2. Search for "%s"', state["plan"].topic_text)
+        start = time.perf_counter()
+        update = retrieve_topical(state["plan"])
+        _log_found(update, time.perf_counter() - start)
+        return update
+
+    def look_up(state: PipelineState) -> PipelineState:
+        plan = state["plan"]
+        named = [f'{label} "{value}"' for label, value in (("person", plan.person), ("component", plan.component)) if value]
+        log.info("2. Look up %s in the graph", " and ".join(named))
+        start = time.perf_counter()
+        update = retrieve_structural(plan)
+        _log_found(update, time.perf_counter() - start)
+        return update
 
     def assemble(state: PipelineState) -> PipelineState:
         plan = state["plan"]
@@ -146,19 +213,47 @@ def build_pipeline(llm: BaseChatModel):
             commit_hits=state.get("commit_hits", []),
             notes=state.get("notes", []),
         )
+        omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
+        log.info("3. Context for the LLM: %s characters, %s, graph of %s and %s%s",
+                 f"{len(context.text):,}", _plural(len(context.citations), "tagged fact"),
+                 _plural(len(context.nodes), "node"), _plural(len(context.edges), "edge"),
+                 f" (left out for length: {omitted})" if omitted else "")
+        log.debug("   The context, exactly as the LLM reads it:\n%s", context.text)
         return {"context": context}
 
     def generate(state: PipelineState) -> PipelineState:
-        return {"answer": generate_answer(state["question"], state["context"], llm)}
+        context = state["context"]
+        start = time.perf_counter()
+        answer = generate_answer(state["question"], context, llm)
+        took = time.perf_counter() - start
+        if not context.citations:
+            log.info("4. Answer: nothing found to cite, so the LLM isn't asked")
+        elif answer.text == FAILED_ANSWER:
+            log.info("4. Answer failed after %.1fs (see the warning above)", took)
+        else:
+            flagged = (f"{_plural(len(answer.invalid_tags), 'made-up tag')} flagged: {', '.join(answer.invalid_tags)}"
+                       if answer.invalid_tags else "none made up")
+            log.info("4. Answer (LLM, %.1fs): cites %d of the %s, %s",
+                     took, len(answer.citations), _plural(len(context.citations), "tagged fact"), flagged)
+        log.debug("   The answer, exactly as the LLM wrote it:\n%s", answer.text)
+        return {"answer": answer}
+
+    def refuse(state: PipelineState) -> PipelineState:
+        log.info("2. Stop: the app only answers questions about this repository, so it sends its standard reply")
+        return {"answer": AnswerResult(text=UNSUPPORTED_ANSWER)}
+
+    def not_yet(state: PipelineState) -> PipelineState:
+        log.info("2. Stop: this needs the LLM to write its own graph query, which isn't built yet")
+        return {"answer": AnswerResult(text=NOT_YET_ANSWER)}
 
     graph = StateGraph(PipelineState)
     graph.add_node("classify", classify)
-    graph.add_node("retrieve_topical", lambda state: retrieve_topical(state["plan"]))
-    graph.add_node("retrieve_structural", lambda state: retrieve_structural(state["plan"]))
+    graph.add_node("retrieve_topical", search)
+    graph.add_node("retrieve_structural", look_up)
     graph.add_node("assemble", assemble)
     graph.add_node("generate", generate)
-    graph.add_node("unsupported", lambda state: {"answer": AnswerResult(text=UNSUPPORTED_ANSWER)})
-    graph.add_node("not_yet", lambda state: {"answer": AnswerResult(text=NOT_YET_ANSWER)})
+    graph.add_node("unsupported", refuse)
+    graph.add_node("not_yet", not_yet)
 
     graph.add_edge(START, "classify")
     graph.add_conditional_edges("classify", route_after_classify,
@@ -182,7 +277,12 @@ def answer_question(question: str, llm: BaseChatModel | None = None) -> Pipeline
     `llm`, the model from get_chat_model() is used (the fake one until we have
     an API key, which with no scripted answers ends every question as unsupported).
     """
-    return build_pipeline(llm or get_chat_model()).invoke({"question": question})
+    llm = llm or get_chat_model()
+    log.info('=== Question: "%s" (model: %s)', question, getattr(llm, "model_name", None) or type(llm).__name__)
+    start = time.perf_counter()
+    state = build_pipeline(llm).invoke({"question": question})
+    log.info("=== Done in %.1fs", time.perf_counter() - start)
+    return state
 
 
 # --- Demo -----------------------------------------------------------------------------

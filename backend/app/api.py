@@ -4,13 +4,16 @@ The request and response shapes mirror frontend/src/api/types.ts (ChatRequest,
 ChatResponse). Keep the two in sync: if a field changes here, change it there.
 
 Run (from backend/):
-    uvicorn app.api:app --reload --port 8000
+    uvicorn app.api:app --reload --port 8000 --env-file .env
 
-Then start the frontend with VITE_USE_MOCK=false in frontend/.env.local.
+Then start the frontend with VITE_USE_MOCK=false in frontend/.env.local. Each question's
+steps are logged to this terminal; LOG_LEVEL in backend/.env sets how much.
 """
 
 import logging
 import os
+from contextlib import asynccontextmanager
+from typing import TextIO
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,7 +50,36 @@ class ChatResponse(BaseModel):
     omitted: dict[str, int] = Field(default_factory=dict, description="Items cut per section, e.g. {'commits': 4}.")
 
 
-app = FastAPI(title="GraphRAG expertise API")
+STEP_LOG = "pipeline-steps"
+
+
+def configure_step_log(level_name: str | None = None, stream: TextIO | None = None) -> logging.Handler:
+    """Print the pipeline's step-by-step log (app.*, retrieval.*) to this terminal.
+
+    LOG_LEVEL picks how much: INFO (default) shows each step, DEBUG adds the full text the
+    LLM reads and writes, WARNING keeps only problems.
+    """
+    level = logging.getLevelName((level_name or os.environ.get("LOG_LEVEL") or "INFO").upper())
+    if not isinstance(level, int):
+        level = logging.INFO
+    handler = logging.StreamHandler(stream)
+    handler.set_name(STEP_LOG)
+    handler.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
+    for name in ("app", "retrieval"):
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        if not any(h.get_name() == STEP_LOG for h in logger.handlers):
+            logger.addHandler(handler)
+    return handler
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    configure_step_log()
+    yield
+
+
+app = FastAPI(title="GraphRAG expertise API", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["POST"], allow_headers=["Content-Type"])
 
 

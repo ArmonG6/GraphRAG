@@ -180,6 +180,11 @@ Terminal 1, from `backend` with the virtual environment active:
 uvicorn app.api:app --port 8000 --env-file .env
 ```
 
+This terminal shows each step of every question: how it was classified, which commits the search
+found and how long each step took, how big the context for the LLM was, and how many of its facts
+the answer cites. Set `LOG_LEVEL=DEBUG` in `backend/.env` to also print the full text the LLM reads
+and writes.
+
 Terminal 2, from `frontend`: create a file named `.env.local` in the `frontend` folder containing
 the line `VITE_USE_MOCK=false`. You only do this once; it switches off the built-in fake answers and
 is git-ignored. Then:
