@@ -1,12 +1,24 @@
 """Expertise scores: who knows each component of a repository, computed from Postgres.
 
-Run from the backend/ folder (PG_DSN comes from backend/.env):
+Run from the backend/ folder, after the graph loader (settings from backend/.env: PG_DSN, NEO4J_*):
 
-    python -m ingestion.expertise --report                     # every repository in the database
-    python -m ingestion.expertise --report --repo owner/name
-    python -m ingestion.expertise --report --top 5             # more people per component
+    python -m ingestion.expertise                   # score every repository and write it to Neo4j
+    python -m ingestion.expertise --dry-run         # what would be written; nothing is
+    python -m ingestion.expertise --report          # print the scores instead (--top 5 for more people)
+    python -m ingestion.expertise --repo owner/name # any of the above for one repository
 
-For now it only prints the scores; nothing is written anywhere. No LLM calls, so no cost.
+No LLM calls, so no cost. Each run rebuilds a repository's components, links and scores from
+Postgres, so run it again after new data is ingested.
+
+What it writes to Neo4j (the rest of the graph is left as it is):
+    (:Component {component_key, name, repo, is_test})-[:IN]->(:Repository)
+    (:File)-[:BELONGS_TO]->(:Component)
+    (:Author:Contributor {contributor_id: "email:...", name})-[:AUTHORED]->(:Commit)
+        authors with no GitHub account; User nodes get the Contributor label too
+    (:Contributor)-[:CONTRIBUTED_TO {commit_count, lines_changed, review_count, last_active}]->(:Component)
+        everyone with any activity in the component, bots included (is_bot on the person)
+    (:Contributor)-[:EXPERT_IN {score, commit_count, lines_changed, review_count, last_active}]->(:Component)
+        the component's experts only
 
 A component is a top-level folder, or "(root)" for files at the top of the repository (see
 retrieval/components.py). For one person and one component:
@@ -22,8 +34,8 @@ retrieval/components.py). For one person and one component:
 
 To be listed as a component's expert, a person needs MIN_COMMITS commits there and MIN_SHARE of
 its work. Everyone's work counts towards the total, and people below that are still
-contributors, just not experts. Bots are left out. Merge commits are skipped, because they repeat
-changes their parents already brought in.
+contributors, just not experts. Bots are counted as contributors but never scored. Merge
+commits are skipped, because they repeat changes their parents already brought in.
 """
 
 import argparse
@@ -33,11 +45,11 @@ import os
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from app.config import load_local_env
-from retrieval.components import component_key, component_keys, component_name
+from retrieval.components import component_key, component_keys, component_name, is_test_component
 from retrieval.models import ContributorRef
 from retrieval.neo4j_search import contributor_for
 
@@ -115,20 +127,19 @@ def score(work: Iterable[CommitWork], reviews: Iterable[Review], newest: datetim
             t.last_active = at
         return t
 
+    # Bots are counted, so they show up as contributors, but their work has no weight.
     for w in work:
-        if w.person.is_bot:
-            continue
         t = tally(w.person, w.component, w.at)
-        t.weight += kind_weight(w.category) * recency_weight(w.at, newest) * size_weight(w.lines)
         t.commits += 1
         t.lines += w.lines
+        if not w.person.is_bot:
+            t.weight += kind_weight(w.category) * recency_weight(w.at, newest) * size_weight(w.lines)
     for r in reviews:
-        if r.person.is_bot:
-            continue
         for component in r.components:
             t = tally(r.person, component, r.at)
-            t.weight += REVIEW_WEIGHT * recency_weight(r.at, newest)
             t.reviews += 1
+            if not r.person.is_bot:
+                t.weight += REVIEW_WEIGHT * recency_weight(r.at, newest)
 
     totals: dict[str, float] = defaultdict(float)
     for t in tallies.values():
@@ -224,6 +235,15 @@ PR_FILES = """
 """
 
 
+FILES = "SELECT id, path FROM files WHERE repository_id = %(repo)s"
+
+# Commits with no GitHub account: their authors become Author nodes.
+UNLINKED_COMMITS = """
+    SELECT id, author_name, author_email FROM commits
+    WHERE repository_id = %(repo)s AND author_id IS NULL
+"""
+
+
 @dataclass
 class RepoData:
     repo: str
@@ -232,10 +252,13 @@ class RepoData:
     work: list[CommitWork]
     reviews: list[Review]
     reviews_skipped: int
+    repo_id: int = 0
+    files: list[tuple[int, str]] = field(default_factory=list)                   # (file id, path)
+    unlinked: list[tuple[int, ContributorRef]] = field(default_factory=list)     # (commit id, author)
 
 
 def load(conn, repo_id: int, repo: str) -> RepoData:
-    """Everything the scores need for one repository. `conn` is a psycopg connection with dict rows."""
+    """Everything the scores and the graph need for one repository. `conn` has dict rows."""
     params = {"repo": repo_id}
     head = conn.execute(NEWEST_COMMIT, params).fetchone()
     work = commit_work(conn.execute(COMMIT_FILES, params).fetchall(), repo)
@@ -245,7 +268,141 @@ def load(conn, repo_id: int, repo: str) -> RepoData:
         for row in conn.execute(PR_FILES, params).fetchall():
             pr_paths[row["pull_request_id"]].append(row["path"])
         reviews, skipped = pr_reviews(conn.execute(REVIEWS, params).fetchall(), pr_paths, repo)
-    return RepoData(repo, head["newest"], head["commits"], work, reviews, skipped)
+    files = [(row["id"], row["path"]) for row in conn.execute(FILES, params).fetchall()]
+    unlinked = [(row["id"], contributor_for(row)) for row in conn.execute(UNLINKED_COMMITS, params).fetchall()]
+    return RepoData(repo, head["newest"], head["commits"], work, reviews, skipped, repo_id, files, unlinked)
+
+
+# --- Neo4j ----------------------------------------------------------------------------
+
+@dataclass
+class GraphRows:
+    """What write_repo() writes for one repository, as plain rows for UNWIND."""
+
+    components: list[dict]
+    files: list[dict]
+    users: list[dict]
+    authors: list[dict]
+    authored: list[dict]
+    contributed: list[dict]
+    experts: list[dict]
+
+
+def as_utc(at: datetime | None) -> datetime | None:
+    """The same moment with a fixed UTC offset. Postgres hands back dates in its own time zone, a
+    named one (ZoneInfo) unless that is UTC, and the Neo4j driver crashes Python converting those."""
+    return at.astimezone(timezone.utc) if at else at
+
+
+def graph_rows(data: RepoData, results: list[Expertise]) -> GraphRows:
+    names = {component_name(path) for _, path in data.files} | {e.component.split(":", 1)[1] for e in results}
+    components = [{"key": component_key(data.repo, name), "name": name, "repo": data.repo,
+                   "is_test": is_test_component(name)} for name in sorted(names)]
+    files = [{"file_id": file_id, "key": component_key(data.repo, component_name(path))} for file_id, path in data.files]
+
+    people = {e.person.contributor_id: e.person for e in results}
+    people.update({person.contributor_id: person for _, person in data.unlinked})
+    users, authors = [], []
+    for contributor_id, person in sorted(people.items()):
+        if contributor_id.startswith("github:"):
+            users.append({"user_id": int(contributor_id.split(":", 1)[1]), "contributor_id": contributor_id,
+                          "login": person.github_login, "name": person.display_name, "is_bot": person.is_bot})
+        else:
+            authors.append({"contributor_id": contributor_id, "name": person.display_name, "is_bot": person.is_bot})
+    authored = [{"contributor_id": person.contributor_id, "commit_id": commit_id} for commit_id, person in data.unlinked]
+
+    def link(e: Expertise) -> dict:
+        return {"contributor_id": e.person.contributor_id, "key": e.component, "commit_count": e.commits,
+                "lines_changed": e.lines, "review_count": e.reviews, "last_active": as_utc(e.last_active)}
+
+    contributed = [link(e) for e in results]
+    experts = [link(e) | {"score": round(e.score, 4)} for e in results if e.is_expert]
+    return GraphRows(components, files, users, authors, authored, contributed, experts)
+
+
+NEO4J_SCHEMA = [
+    "CREATE CONSTRAINT component_key IF NOT EXISTS FOR (c:Component) REQUIRE c.component_key IS UNIQUE",
+    "CREATE CONSTRAINT author_contributor_id IF NOT EXISTS FOR (a:Author) REQUIRE a.contributor_id IS UNIQUE",
+    "CREATE INDEX contributor_id IF NOT EXISTS FOR (p:Contributor) ON (p.contributor_id)",
+]
+
+REPO_IN_GRAPH = "MATCH (r:Repository {pg_id: $repo_id}) RETURN count(r) AS n"
+
+# In order, inside one transaction: (what it does, the GraphRows list it takes, the counter to report, Cypher).
+# Old components go first (DETACH DELETE takes their BELONGS_TO, CONTRIBUTED_TO and EXPERT_IN links
+# with them), then everything is created again from the current data.
+WRITES = [
+    ("old components removed", None, "nodes_deleted",
+     "MATCH (c:Component {repo: $repo}) DETACH DELETE c"),
+    ("old author links removed", None, "relationships_deleted",
+     "MATCH (:Author)-[r:AUTHORED]->(:Commit)-[:IN]->(:Repository {pg_id: $repo_id}) DELETE r"),
+    ("components", "components", "nodes_created", """
+        MATCH (r:Repository {pg_id: $repo_id})
+        UNWIND $components AS row
+        CREATE (c:Component {component_key: row.key, name: row.name, repo: row.repo, is_test: row.is_test})
+        CREATE (c)-[:IN]->(r)"""),
+    ("file links", "files", "relationships_created", """
+        UNWIND $files AS row
+        MATCH (f:File {pg_id: row.file_id}), (c:Component {component_key: row.key})
+        CREATE (f)-[:BELONGS_TO]->(c)"""),
+    ("users added", "users", "nodes_created", """
+        UNWIND $users AS row
+        MERGE (u:User {pg_id: row.user_id})
+          ON CREATE SET u.login = row.login, u.name = row.name
+        SET u:Contributor, u.contributor_id = row.contributor_id, u.is_bot = row.is_bot"""),
+    ("authors added", "authors", "nodes_created", """
+        UNWIND $authors AS row
+        MERGE (a:Author {contributor_id: row.contributor_id})
+        SET a:Contributor, a.name = row.name, a.is_bot = row.is_bot"""),
+    ("author links", "authored", "relationships_created", """
+        UNWIND $authored AS row
+        MATCH (a:Author {contributor_id: row.contributor_id}), (c:Commit {pg_id: row.commit_id})
+        CREATE (a)-[:AUTHORED]->(c)"""),
+    ("CONTRIBUTED_TO", "contributed", "relationships_created", """
+        UNWIND $contributed AS row
+        MATCH (p:Contributor {contributor_id: row.contributor_id}), (c:Component {component_key: row.key})
+        CREATE (p)-[:CONTRIBUTED_TO {commit_count: row.commit_count, lines_changed: row.lines_changed,
+                                     review_count: row.review_count, last_active: row.last_active}]->(c)"""),
+    ("EXPERT_IN", "experts", "relationships_created", """
+        UNWIND $experts AS row
+        MATCH (p:Contributor {contributor_id: row.contributor_id}), (c:Component {component_key: row.key})
+        CREATE (p)-[:EXPERT_IN {score: row.score, commit_count: row.commit_count, lines_changed: row.lines_changed,
+                                review_count: row.review_count, last_active: row.last_active}]->(c)"""),
+    ("unused authors removed", None, "nodes_deleted",
+     "MATCH (a:Author) WHERE NOT EXISTS { (a)--() } DELETE a"),
+]
+
+
+def write_repo(tx, data: RepoData, rows: GraphRows) -> dict[str, int]:
+    """Replace one repository's components, links and scores. `tx` is one Neo4j write transaction."""
+    if tx.run(REPO_IN_GRAPH, {"repo_id": data.repo_id}).single()["n"] == 0:
+        raise LookupError(f"{data.repo} isn't in Neo4j yet; run the graph loader (sync_github_graph.py) first.")
+    done = {}
+    for name, rows_name, counter, query in WRITES:
+        params = {"repo": data.repo, "repo_id": data.repo_id}
+        if rows_name:
+            params[rows_name] = getattr(rows, rows_name)
+        done[name] = getattr(tx.run(query, params).consume().counters, counter)
+    return done
+
+
+def describe_rows(rows: GraphRows) -> str:
+    return (f"{plural(len(rows.components), 'component')}, {len(rows.files)} file links, "
+            f"{plural(len(rows.users) + len(rows.authors), 'person', 'people')} "
+            f"({len(rows.authors)} without a GitHub account, on {plural(len(rows.authored), 'commit')}), "
+            f"{len(rows.contributed)} CONTRIBUTED_TO and {len(rows.experts)} EXPERT_IN links")
+
+
+def describe_write(rows: GraphRows, done: dict[str, int]) -> str:
+    gaps = [(len(rows.files) - done["file links"], "file"), (len(rows.authored) - done["author links"], "commit")]
+    missing = [plural(n, what) for n, what in gaps if n]
+    return (f"{plural(done['components'], 'component')} (replacing {done['old components removed']}), "
+            f"{done['file links']} of {len(rows.files)} files linked, "
+            f"{plural(len(rows.authors), 'author')} without a GitHub account linked to "
+            f"{plural(done['author links'], 'commit')}, {done['CONTRIBUTED_TO']} CONTRIBUTED_TO and "
+            f"{done['EXPERT_IN']} EXPERT_IN links"
+            + (f". Not in Neo4j yet, so not linked: {', '.join(missing)}; run the graph loader again"
+               if missing else ""))
 
 
 # --- The report -----------------------------------------------------------------------
@@ -287,24 +444,25 @@ def report(data: RepoData, results: list[Expertise], top: int = 3, out: Callable
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Score who knows each component of a repository.")
-    parser.add_argument("--report", action="store_true", help="print the scores (the only mode so far; nothing is written)")
+    parser = argparse.ArgumentParser(description="Score who knows each component of a repository and write it to Neo4j.")
+    parser.add_argument("--report", action="store_true", help="print the scores instead of writing them")
+    parser.add_argument("--dry-run", action="store_true", help="show what would be written to Neo4j; write nothing")
     parser.add_argument("--repo", help="owner/name (default: every repository in the database)")
-    parser.add_argument("--top", type=int, default=3, help="experts to show per component (default 3)")
+    parser.add_argument("--top", type=int, default=3, help="with --report: experts to show per component (default 3)")
     args = parser.parse_args(argv)
-    if not args.report:
-        parser.error("only --report is available so far; writing the scores to Neo4j comes next")
 
     load_local_env()
-    dsn = os.environ.get("PG_DSN")
-    if not dsn:
-        print("PG_DSN is not set. Add it to backend/.env.", file=sys.stderr)
+    needed = ["PG_DSN"] + ([] if args.report or args.dry_run else ["NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD"])
+    missing = [name for name in needed if not os.environ.get(name)]
+    if missing:
+        print(f"Missing settings: {', '.join(missing)}. Add them to backend/.env.", file=sys.stderr)
         return 2
 
     import psycopg  # imported here so the rest of the module (and its tests) need no database driver
     from psycopg.rows import dict_row
 
-    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+    scored: list[tuple[RepoData, list[Expertise]]] = []
+    with psycopg.connect(os.environ["PG_DSN"], row_factory=dict_row) as conn:
         repos = conn.execute(REPOSITORIES).fetchall()
         if args.repo:
             repos = [r for r in repos if r["full_name"].lower() == args.repo.lower()]
@@ -316,7 +474,32 @@ def main(argv: list[str] | None = None) -> int:
             if not data.work:
                 print(f"{repo['full_name']}: no commits with file changes yet")
                 continue
-            report(data, score(data.work, data.reviews, data.newest), args.top)
+            scored.append((data, score(data.work, data.reviews, data.newest)))
+
+    if args.report:
+        for data, results in scored:
+            report(data, results, args.top)
+        return 0
+    if args.dry_run:
+        for data, results in scored:
+            print(f"{data.repo}: would write {describe_rows(graph_rows(data, results))}")
+        return 0
+
+    from neo4j import GraphDatabase
+
+    with GraphDatabase.driver(os.environ["NEO4J_URI"],
+                              auth=(os.environ["NEO4J_USERNAME"], os.environ["NEO4J_PASSWORD"])) as driver:
+        for statement in NEO4J_SCHEMA:
+            driver.execute_query(statement)
+        for data, results in scored:
+            rows = graph_rows(data, results)
+            with driver.session() as session:
+                try:
+                    done = session.execute_write(write_repo, data, rows)
+                except LookupError as e:
+                    print(e, file=sys.stderr)
+                    return 1
+            print(f"{data.repo}: wrote {describe_write(rows, done)}")
     return 0
 
 

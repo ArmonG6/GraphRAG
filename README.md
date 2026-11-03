@@ -84,8 +84,8 @@ is still Private), and set it back to Private afterwards: anyone with the URL ca
 ### Run on real data
 
 Topic questions such as "Who worked on Jira API token authentication?" can be answered from the
-ingested repo through Neo4j. Person and expert questions still need components and expertise
-scores, which are not built yet. For a complete setup from scratch, with every command, see
+ingested repo through Neo4j. Expertise scores per component are written to Neo4j too, but person
+and expert questions don't use them yet. For a complete setup from scratch, with every command, see
 [`docs/local-setup.md`](docs/local-setup.md).
 
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
@@ -97,9 +97,10 @@ scores, which are not built yet. For a complete setup from scratch, with every c
    python -m ingestion.embed_commits
    ```
 4. Load the data into Neo4j with the graph loader (`feature/neo4j-import`), then create and check
-   the vector index:
+   the vector index, and score who knows each component:
    ```
    python -m ingestion.neo4j_setup
+   python -m ingestion.expertise
    ```
 5. Check one topic search, printing every stage up to the answer:
    ```
@@ -129,9 +130,9 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 - Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
   comment ingestion, LLM commit enrichment (tested on todocheck), commit embeddings with topic search
   over Neo4j, the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
-- In progress: Neo4j graph loader (`feature/neo4j-import`).
-- Planned: components and expertise scoring (needed for person and expert questions on real data),
-  loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
+- In progress: Neo4j graph loader (`feature/neo4j-import`); expertise per component (scored and in
+  Neo4j; the app's person and expert lookups are next).
+- Planned: loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
 
 ## Team
 

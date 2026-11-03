@@ -145,10 +145,20 @@ branch first, and don't commit the copy:
 git restore --source origin/feature/neo4j-import -- ingestion/sync_github_graph.py
 python ingestion/sync_github_graph.py
 python -m ingestion.neo4j_setup
+python -m ingestion.expertise
 ```
 
-`neo4j_setup` creates the vector index and reports how many commits are searchable. Then check one
-topic search. It prints each stage, up to where the LLM would write the answer:
+`neo4j_setup` creates the vector index and reports how many commits are searchable. `expertise`
+scores who knows each component (each top-level folder, plus "(root)" for the files at the top of
+the repository) and writes the components, the scores and authors without a GitHub account into
+Neo4j. It costs nothing; `python -m ingestion.expertise --report` prints the scores instead. To see
+them in Neo4j Browser:
+
+```
+MATCH (p:Contributor)-[e:EXPERT_IN]->(c:Component) RETURN p, e, c
+```
+
+Then check one topic search. It prints each stage, up to where the LLM would write the answer:
 
 ```
 python -m app.llm.chain --neo4j "Jira API token authentication"
@@ -192,8 +202,8 @@ Each answer cites real commits and people, and the graph below it shows how they
 Not working yet, so don't be surprised:
 
 - **Person and expert questions** ("What has Preslav worked on?", "Who is the expert on the
-  checker component?") answer "I couldn't find anything": they need components and expertise
-  scores, which are not built yet.
+  checker component?") answer "I couldn't find anything": the expertise scores are in Neo4j, but
+  the app doesn't read them yet.
 - **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
   not used yet.
 
@@ -208,6 +218,8 @@ pytest
 - **After restarting your computer:** `docker start rag_db graphrag-neo4j`.
 - **After new summaries or embeddings:** run `python -m ingestion.embed_commits`, then
   `python ingestion/sync_github_graph.py --only commits`, so Neo4j gets the new vectors.
+- **After ingesting new commits or pull requests:** run the graph loader, then
+  `python -m ingestion.expertise`, so the scores include them. Each run replaces the previous one.
 - **Costs on todocheck:** about 7 cents to summarize all 184 commits, under a hundredth of a cent
   to embed them, and about a tenth of a cent per chat question.
 

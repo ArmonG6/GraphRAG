@@ -2,6 +2,8 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -112,10 +114,11 @@ def test_a_review_counts_once_in_each_component_the_pull_request_changed():
     assert s[(CHECKER, "github:1")].score == pytest.approx(2 / 3)  # Ada's 1.0 against Sam's 0.5
 
 
-def test_bots_are_left_out():
+def test_bots_are_counted_as_contributors_but_never_scored():
     s = scores([work(BOT), work(BOT), work(ADA)], [ex.Review(BOT, frozenset({CHECKER}), NEWEST)])
-    assert list(s) == [(CHECKER, "github:1")]
-    assert s[(CHECKER, "github:1")].score == 1.0
+    bot, ada = s[(CHECKER, "github:3")], s[(CHECKER, "github:1")]
+    assert (bot.commits, bot.reviews, bot.weight, bot.score, bot.is_expert) == (2, 1, 0.0, 0.0, False)
+    assert ada.score == 1.0
 
 
 def test_last_active_is_the_latest_commit_or_review():
@@ -161,6 +164,82 @@ def test_the_report_lists_experts_and_says_when_there_are_none():
     text = "\n".join(lines)
     assert "checker  (2 commits, 1 person)" in text and "1. Ada Park (ada)" in text and "100%" in text
     assert "config  (1 commit, 1 person)\n   no one with 2+ commits and 10%+ of the work here" in text
+
+
+# --- Writing to Neo4j ------------------------------------------------------------------
+
+KIM = ContributorRef(contributor_id="email:kim@example.com", display_name="Kim")  # no GitHub account
+
+
+def repo_data():
+    return ex.RepoData(
+        REPO, NEWEST, 4, [work(ADA), work(ADA), work(SAM, component=CONFIG), work(KIM, component=ROOT_KEY)], [], 0,
+        repo_id=42, files=[(1, "checker/a.go"), (2, "config/c.go"), (3, "README.md"), (4, "testing/t.go")],
+        unlinked=[(9, KIM)])
+
+
+def test_graph_rows():
+    data = repo_data()
+    rows = ex.graph_rows(data, ex.score(data.work, data.reviews, NEWEST))
+    assert [(c["name"], c["is_test"]) for c in rows.components] == [
+        (ROOT, False), ("checker", False), ("config", False), ("testing", True)]
+    assert rows.files[0] == {"file_id": 1, "key": CHECKER} and rows.files[2] == {"file_id": 3, "key": ROOT_KEY}
+    assert [(u["user_id"], u["contributor_id"], u["login"]) for u in rows.users] == [(1, "github:1", "ada"), (2, "github:2", "sam")]
+    assert rows.authors == [{"contributor_id": "email:kim@example.com", "name": "Kim", "is_bot": False}]
+    assert rows.authored == [{"contributor_id": "email:kim@example.com", "commit_id": 9}]
+    assert len(rows.contributed) == 3  # everyone with any activity
+    assert [(e["contributor_id"], e["key"], e["score"], e["commit_count"], e["last_active"]) for e in rows.experts] == [
+        ("github:1", CHECKER, 1.0, 2, NEWEST)]  # Sam and Kim have one commit each
+
+
+def test_dates_go_to_neo4j_in_utc():
+    # Postgres returns dates in its own time zone; the Neo4j driver crashes Python on named ones.
+    new_york = ZoneInfo("America/New_York")
+    data = ex.RepoData(REPO, NEWEST, 2, [work(ADA), work(ADA)], [], 0, repo_id=42)
+    data.work[:] = [ex.CommitWork(ADA, CHECKER, 10, "feature", NEWEST.astimezone(new_york))] * 2
+    expert = ex.graph_rows(data, ex.score(data.work, [], NEWEST)).experts[0]
+    assert expert["last_active"] == NEWEST and expert["last_active"].tzinfo is timezone.utc
+
+
+class FakeTx:
+    """Stands in for a Neo4j write transaction: records each query, and 'creates' one item per row."""
+
+    def __init__(self, repo_in_graph=True):
+        self.calls = []
+        self.repo_in_graph = repo_in_graph
+
+    def run(self, query, params):
+        self.calls.append((" ".join(query.split()), params))
+        rows = next((value for value in params.values() if isinstance(value, list)), [])
+        counters = SimpleNamespace(nodes_created=len(rows), relationships_created=len(rows),
+                                   nodes_deleted=0, relationships_deleted=0)
+        return SimpleNamespace(single=lambda: {"n": int(self.repo_in_graph)},
+                               consume=lambda: SimpleNamespace(counters=counters))
+
+
+def test_write_repo_replaces_the_repository_in_one_transaction():
+    data = repo_data()
+    rows = ex.graph_rows(data, ex.score(data.work, data.reviews, NEWEST))
+    tx = FakeTx()
+
+    done = ex.write_repo(tx, data, rows)
+
+    queries = [query for query, _ in tx.calls]
+    assert queries[0] == "MATCH (r:Repository {pg_id: $repo_id}) RETURN count(r) AS n"
+    assert queries[1] == "MATCH (c:Component {repo: $repo}) DETACH DELETE c"  # the old run goes first
+    assert queries[-1] == "MATCH (a:Author) WHERE NOT EXISTS { (a)--() } DELETE a"
+    assert all((params["repo"], params["repo_id"]) == (REPO, 42) for _, params in tx.calls[1:])
+    assert (done["components"], done["file links"], done["author links"], done["EXPERT_IN"]) == (4, 4, 1, 1)
+    assert ex.describe_write(rows, done).startswith("4 components (replacing 0), 4 of 4 files linked, 1 author")
+    assert "Not in Neo4j yet" in ex.describe_write(rows, done | {"file links": 3})
+
+
+def test_write_repo_stops_before_writing_when_the_repository_is_not_in_neo4j():
+    data = repo_data()
+    tx = FakeTx(repo_in_graph=False)
+    with pytest.raises(LookupError, match="run the graph loader"):
+        ex.write_repo(tx, data, ex.graph_rows(data, []))
+    assert len(tx.calls) == 1
 
 
 # --- Against Postgres ------------------------------------------------------------------

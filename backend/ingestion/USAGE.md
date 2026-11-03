@@ -13,6 +13,7 @@ All commands below are run from this folder (`backend/ingestion/`).
 | `enrich.py` | Fills `commits.llm_data` with an LLM summary, task, category, priority and skills for every commit where it is still NULL. |
 | `embed_commits.py` | Embeds each commit's LLM summary for topic search and stores it in `commits.embedding`. Commits without a summary wait for `enrich.py`. Run from `backend/`: `python -m ingestion.embed_commits` (`--dry-run` shows the plan at no cost). |
 | `neo4j_setup.py` | Creates and checks the Neo4j vector index on the commit embeddings, after the graph is loaded. Run from `backend/`: `python -m ingestion.neo4j_setup`. |
+| `expertise.py` | Scores who knows each component (top-level folder, or "(root)") from commits and reviews of other people's pull requests, and writes the components, scores and authors without a GitHub account into Neo4j. Run from `backend/` after the graph loader: `python -m ingestion.expertise` (`--report` prints the scores, `--dry-run` shows what would be written). |
 | `migrations/` | Changes for databases that already hold data. `001_add_commit_embeddings.sql` adds the embedding columns without dropping anything. |
 
 ## One-time setup
