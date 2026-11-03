@@ -38,8 +38,8 @@ psql -h localhost -p 5433 -U postgres -d rag_db -f schema.sql
   "server closed the connection unexpectedly".
 - `-v rag_db_data:...` keeps the data in a Docker volume so it survives container restarts.
 - Port 5433 is used so it does not clash with any Postgres already on 5432.
-  `ingest.py` and `enrich.py` both connect with `port=5433` (see the `DB` dict at the top of each).
-  If you use a different Postgres, edit `DB`.
+  Without `PG_DSN` (see "Settings" below), `ingest.py` and `enrich.py` connect to this container
+  on port 5433 (the `DB` dict at the top of each). For a different Postgres, set `PG_DSN`.
 
 After a Codespace restart, start the container again with `docker start rag_db`. If that fails
 with an error about the container's layer, remove it with `docker rm -f rag_db`, run the setup
@@ -63,6 +63,20 @@ env -u GITHUB_TOKEN python run.py --repo owner/name                 # whole repo
 | `--sample` | Only the newest 5 commits and 5 PRs, ingested and enriched. Use it to check that the setup works before a full (paid) run. |
 
 Always try `--sample` first. A full run afterwards only does the missing work.
+
+### Settings
+
+Instead of exporting them in every terminal, the settings can go in `backend/.env` (copy
+`backend/.env.example`), which is git-ignored:
+
+| Setting | Used for |
+|---------|----------|
+| `PG_DSN` | The Postgres to use, e.g. `postgresql://postgres:postgres@localhost:5433/rag_db`. Without it: the container above, with `PGPASSWORD`. |
+| `OPENROUTER_API_KEY` | The summaries' OpenRouter key. `ENRICH_KEY` wins when it is set. |
+| `GITHUB_TOKEN` | Your GitHub token, see "Pull requests need a GitHub token" below. |
+
+Anything set in the terminal wins over the file. In a Codespace, keep `env -u GITHUB_TOKEN` in
+front of the command so the built-in token doesn't hide the one in the file.
 
 The two steps can also be run on their own:
 ```
@@ -139,9 +153,10 @@ Result shape:
 
 ### Prerequisites
 
-An OpenRouter key (starts with `sk-or-`): create one at openrouter.ai/settings/keys and export it
-as `ENRICH_KEY`. The name is separate on purpose, so it never gets mixed up with keys other tools
-(such as Claude Code) use.
+An OpenRouter key (starts with `sk-or-`): create one at openrouter.ai/settings/keys and put it in
+`backend/.env` as `OPENROUTER_API_KEY`, or export it as `ENRICH_KEY`, which wins when both are set.
+`ENRICH_KEY` is a separate name on purpose, so a key exported in the terminal never gets mixed up
+with keys other tools use.
 
 The model can be anything OpenRouter offers. The default is `anthropic/claude-haiku-5.5`; pick
 another with `LLM_MODEL`, using the slug from openrouter.ai/models:
@@ -151,8 +166,8 @@ export LLM_MODEL=openai/gpt-5-mini
 The model must support tool calling, which `enrich.py` uses to get structured output back. Most
 current models do; OpenRouter shows it on each model's page.
 
-**Never paste a key into chat, code or a commit.** Set it only as an environment variable in your
-own terminal. If a key is ever exposed, revoke it and create a new one.
+**Never paste a key into chat, code or a commit.** Set it only in your own terminal or in
+`backend/.env`. If a key is ever exposed, revoke it and create a new one.
 
 ### Output
 
@@ -196,7 +211,8 @@ psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT (SELECT count(*) FROM
 - **`relation "pull_requests" does not exist`:** your database predates PR ingestion. Add the new
   tables with the `sed ... | psql` command in that section.
 - **`password authentication failed`:** `PGPASSWORD` is not set in this terminal. Exports do not
-  carry across terminals, so set it again, or prefix the command like the examples above.
+  carry across terminals, so set it again, or set `PG_DSN` in `backend/.env`, which holds the
+  password.
 - **`Connection refused`:** the container is not running. Check `docker ps`, then `docker start rag_db`.
 - **`server closed the connection unexpectedly`:** Postgres is still starting. Wait a few seconds
   and try again.

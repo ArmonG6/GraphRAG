@@ -59,7 +59,7 @@ cd ..
 
 ## 3. Start Postgres and Neo4j
 
-Start Postgres on port 5433, the port the ingestion scripts expect:
+Start Postgres on port 5433, the port `backend/.env.example` points to:
 
 ```
 docker run -d --name rag_db -e POSTGRES_PASSWORD=postgres -p 5433:5432 -v rag_db_data:/var/lib/postgresql/data postgres:16
@@ -101,29 +101,19 @@ Copy-Item backend\.env.example backend\.env
 cp backend/.env.example backend/.env
 ```
 
-Open `backend/.env` and fill in your Neo4j password and your OpenRouter key. The key goes in twice,
-as `OPENROUTER_API_KEY` and `LLM_API_KEY`. `PG_DSN` already matches the Postgres from step 3. The
+Open `backend/.env` and fill in your Neo4j password, your OpenRouter key and your GitHub token
+(`GITHUB_TOKEN`). The OpenRouter key goes in twice, as `OPENROUTER_API_KEY` and `LLM_API_KEY`.
+`PG_DSN` already matches the Postgres from step 3. Every command below reads this file, and the
 file is git-ignored.
 
 ## 5. Load a repository
 
 ### Ingest and summarize
 
-The two ingestion scripts read their settings from the terminal rather than from `backend/.env`.
-From `backend/ingestion`:
+Ingestion runs from `backend/ingestion`:
 
-```powershell
-cd backend\ingestion
-$env:PGPASSWORD = "postgres"
-$env:ENRICH_KEY = "sk-or-..."      # your OpenRouter key
-$env:GITHUB_TOKEN = "ghp_..."      # your GitHub token
-python run.py --repo presmihaylov/todocheck --sample
 ```
-```bash
 cd backend/ingestion
-export PGPASSWORD=postgres
-export ENRICH_KEY=sk-or-...         # your OpenRouter key
-export GITHUB_TOKEN=ghp_...         # your GitHub token
 python run.py --repo presmihaylov/todocheck --sample
 ```
 
@@ -131,21 +121,13 @@ python run.py --repo presmihaylov/todocheck --sample
 run the same command without `--sample` to load the whole repository. Both are safe to repeat:
 each run only does the work that is still missing.
 
-**On Windows**, ingestion saves file paths with backslashes (`checker\checker.go`), which breaks
-grouping files by folder. Fix them after every ingest:
-
-```
-docker exec rag_db psql -U postgres -d rag_db -c "UPDATE files SET path = replace(path, '\', '/') WHERE strpos(path, '\') > 0;"
-docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commit_files SET previous_filename = replace(previous_filename, '\', '/') WHERE strpos(previous_filename, '\') > 0;"
-```
-
-Also on Windows, the ingest may print a `PermissionError` about a temporary folder ending in
+On Windows, the ingest may print a `PermissionError` about a temporary folder ending in
 `todocheck`. It's harmless: the library that reads the git history couldn't delete its temporary
 copy of the repository, and everything was still stored.
 
 ### Embed, load into Neo4j and index
 
-These commands read `backend/.env`. From `backend`:
+From `backend`:
 
 ```
 cd ..
@@ -240,11 +222,19 @@ pytest
 - **Answers suddenly fail, or commands can't reach Neo4j.** Docker Desktop may have paused or
   stopped the container. Run `docker start graphrag-neo4j`, or `docker unpause graphrag-neo4j` if
   Docker Desktop shows it as Paused.
-- **`run.py` stops with a GitHub rate-limit message.** Set `GITHUB_TOKEN` and run it again; it
-  carries on where it stopped.
-- **`export` isn't recognized.** That's bash syntax. In PowerShell, use `$env:NAME = "value"`.
+- **`run.py` stops with a GitHub rate-limit message, or warns "no GITHUB_TOKEN set".** Put your
+  token in `GITHUB_TOKEN` in `backend/.env` and run it again; it carries on where it stopped. A
+  `GITHUB_TOKEN` set in the terminal wins over the file.
 - **`docker exec` can't find `/schema.sql`, or looks in `C:/Program Files/Git/...`.** Git Bash
   rewrote the path. Put `MSYS_NO_PATHCONV=1` in front of the command, or run it in PowerShell.
+- **File paths in Postgres have backslashes (`checker\checker.go`).** That repository was ingested
+  on Windows before ingestion stored paths with `/`. Fix it once, before you ingest again, or the
+  next ingest stores a second copy of each file:
+
+  ```
+  docker exec rag_db psql -U postgres -d rag_db -c "UPDATE files SET path = replace(path, '\', '/') WHERE strpos(path, '\') > 0;"
+  docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commit_files SET previous_filename = replace(previous_filename, '\', '/') WHERE strpos(previous_filename, '\') > 0;"
+  ```
 - **`embed_commits` reports commits "waiting for a summary".** Run `python run.py` again; it
   retries the summaries that failed.
 - **`docker run` says the name is already in use.** The container already exists, so start it with

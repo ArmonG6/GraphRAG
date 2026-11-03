@@ -3,12 +3,13 @@
 # LLM pass: fills commits.llm_data for every commit where it is still NULL.
 #
 # Calls the model through OpenRouter, so any model OpenRouter offers works
-# (Claude, GPT, Gemini, Llama, ...). Set the key, never put it in code or commit it:
+# (Claude, GPT, Gemini, Llama, ...). Never put the key in code or commit it.
 #
-#   export ENRICH_KEY=sk-or-...      # OpenRouter key, dedicated to this script
-#   export LLM_MODEL=openai/gpt-5-mini   # optional; any OpenRouter model slug (default below)
+# Settings come from your terminal or from backend/.env; the terminal wins:
+#   ENRICH_KEY           OpenRouter key just for this script; without it, OPENROUTER_API_KEY
+#   LLM_MODEL            optional; any OpenRouter model slug (default below)
+#   PG_DSN               without it: localhost:5433 (see DB below), password in PGPASSWORD
 #
-#   export PGPASSWORD=postgres
 #   python enrich.py --limit 5     # test on 5 commits first
 #   python enrich.py               # everything still NULL
 #
@@ -27,16 +28,19 @@ import argparse
 import json
 import os
 import time
+from pathlib import Path
 from typing import List, Literal
 
 import psycopg2
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 
-DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
+# Used when PG_DSN isn't set: the Docker Postgres from USAGE.md, password via PGPASSWORD.
+DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")
 
-# Dedicated key for this script, so it is never confused with the key Claude Code uses.
-OPENROUTER_KEY = os.environ.get("ENRICH_KEY")
-MODEL = os.environ.get("LLM_MODEL", "anthropic/claude-haiku-5.5")  # any OpenRouter model slug
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"  # backend/.env
+
+DEFAULT_MODEL = "anthropic/claude-haiku-5.5"  # any OpenRouter model slug; LLM_MODEL overrides it
 
 MAX_PATCH_CHARS_PER_FILE = 2000
 MAX_PATCH_CHARS_TOTAL = 8000
@@ -66,16 +70,44 @@ SYSTEM = (
 )
 
 
+def load_settings():
+    """
+    Read backend/.env into the environment. Settings already set in the terminal win.
+    Called when the script runs, not on import, so tests never pick up real keys.
+    """
+    load_dotenv(ENV_FILE, override=False)
+
+
+def connect():
+    """Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB."""
+    dsn = os.environ.get("PG_DSN")
+    return psycopg2.connect(dsn) if dsn else psycopg2.connect(**DB)
+
+
+def openrouter_key():
+    """
+    ENRICH_KEY if set: a key just for this script, so one exported in the terminal is never
+    mixed up with keys other tools use. Otherwise the OpenRouter key from backend/.env.
+    """
+    return os.environ.get("ENRICH_KEY") or os.environ.get("OPENROUTER_API_KEY")
+
+
+def model_name():
+    return os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+
+
 def make_llm():
-    if not OPENROUTER_KEY:
-        raise SystemExit("Set ENRICH_KEY to your OpenRouter key (sk-or-...) first.")
+    key = openrouter_key()
+    if not key:
+        raise SystemExit("Set OPENROUTER_API_KEY in backend/.env (or ENRICH_KEY in your terminal) "
+                         "to your OpenRouter key (sk-or-...) first.")
 
     # OpenRouter speaks the OpenAI API, so the OpenAI client works with a different base URL.
     from langchain_openai import ChatOpenAI
 
     llm = ChatOpenAI(
-        model=MODEL,
-        api_key=OPENROUTER_KEY,
+        model=model_name(),
+        api_key=key,
         base_url="https://openrouter.ai/api/v1",
         temperature=0,
         max_tokens=500,
@@ -170,8 +202,9 @@ def analyze(chain, prompt, retries=3):
 
 
 def run(limit=None):
+    load_settings()
     chain = make_llm()
-    conn = psycopg2.connect(**DB)
+    conn = connect()
 
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('pull_requests') IS NOT NULL")
@@ -182,7 +215,7 @@ def run(limit=None):
         cur.execute(q)
         todo = cur.fetchall()
 
-    print(f"{len(todo)} commits to analyze with {MODEL}")
+    print(f"{len(todo)} commits to analyze with {model_name()}")
     done = failed = 0
 
     for commit_id, repo_id, sha, message, additions, deletions in todo:

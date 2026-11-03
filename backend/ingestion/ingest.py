@@ -16,7 +16,9 @@
 # Or let run.py do ingest + enrich in one command: python run.py --repo owner/name
 #
 # Notes:
-#   - Postgres is expected on localhost:5433 (see DB below and USAGE.md).
+#   - Settings (PG_DSN, GITHUB_TOKEN) come from your terminal or from backend/.env;
+#     the terminal wins. Without PG_DSN, Postgres is expected on localhost:5433 (see DB
+#     below and USAGE.md), with the password in PGPASSWORD.
 #   - In a GitHub Codespace the built-in GITHUB_TOKEN is rejected by the API (401),
 #     so run with `env -u GITHUB_TOKEN` (60 API requests/hour), or export your own
 #     personal access token as GITHUB_TOKEN for 5000 requests/hour.
@@ -51,9 +53,11 @@
 import argparse
 import os
 import datetime as dt
+from pathlib import Path
 
 import psycopg2
 import requests
+from dotenv import load_dotenv
 from pydriller import Repository
 from pydriller.domain.commit import ModificationType
 
@@ -67,9 +71,11 @@ REPO = "todocheck"
 SINCE = None  # e.g. dt.datetime(2026, 9, 15, tzinfo=dt.timezone.utc)
 TO = None
 
-DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")  # password via PGPASSWORD
+# Used when PG_DSN isn't set: the Docker Postgres from USAGE.md, password via PGPASSWORD.
+DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")
 
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"  # backend/.env
+
 API = "https://api.github.com"
 
 STATUS_MAP = {
@@ -85,9 +91,32 @@ STATUS_MAP = {
 # ---------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------
+def load_settings():
+    """
+    Read backend/.env into the environment. Settings already set in the terminal win.
+    Called when the script runs, not on import, so tests never pick up real keys.
+    """
+    load_dotenv(ENV_FILE, override=False)
+
+
+def connect():
+    """Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB."""
+    dsn = os.environ.get("PG_DSN")
+    return psycopg2.connect(dsn) if dsn else psycopg2.connect(**DB)
+
+
 def clean(s):
     """Postgres TEXT cannot hold NUL bytes."""
     return s.replace("\x00", "") if isinstance(s, str) else s
+
+
+def git_path(path, sep=os.sep):
+    """
+    A file path as git writes it, with "/" between folders. PyDriller converts paths to
+    the operating system's separator (checker\\checker.go on Windows), so without this,
+    ingests run on Windows and Linux would store the same file under different paths.
+    """
+    return path.replace(sep, "/") if path else path
 
 
 class RateLimited(Exception):
@@ -96,8 +125,9 @@ class RateLimited(Exception):
 
 def gh_get(path, params=None):
     headers = {"Accept": "application/vnd.github+json"}
-    if GITHUB_TOKEN:
-        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     r = requests.get(f"{API}{path}", headers=headers, params=params, timeout=30)
     if r.status_code in (403, 429) and r.headers.get("X-RateLimit-Remaining") == "0":
         reset = dt.datetime.fromtimestamp(int(r.headers.get("X-RateLimit-Reset", 0)))
@@ -287,7 +317,7 @@ def ingest_commits(cur, repo_id, repo_html_url, sha_to_author, limit=None):
             )
 
         for mf in commit.modified_files:
-            path = mf.new_path or mf.old_path  # deleted files have no new_path
+            path = git_path(mf.new_path or mf.old_path)  # deleted files have no new_path
             if path is None:
                 continue
             cur.execute(
@@ -300,7 +330,7 @@ def ingest_commits(cur, repo_id, repo_html_url, sha_to_author, limit=None):
             )
             file_id = cur.fetchone()[0]
 
-            prev = mf.old_path if mf.change_type == ModificationType.RENAME else None
+            prev = git_path(mf.old_path) if mf.change_type == ModificationType.RENAME else None
             cur.execute(
                 """
                 INSERT INTO commit_files (commit_id, file_id, status, additions,
@@ -474,16 +504,17 @@ def parse_args():
 def run(repo=None, since=None, limit=None, skip_prs=False):
     """repo: "owner/name"; since: "YYYY-MM-DD"; limit: only the newest N commits and N PRs."""
     global OWNER, REPO, SINCE
+    load_settings()
     if repo:
         OWNER, REPO = repo.split("/", 1)
     if since:
         SINCE = dt.datetime.fromisoformat(since).replace(tzinfo=dt.timezone.utc)
 
     print(f"Ingesting {OWNER}/{REPO}  since={SINCE}  to={TO}" + (f"  limit={limit}" if limit else ""))
-    if not GITHUB_TOKEN:
+    if not os.environ.get("GITHUB_TOKEN"):
         print("Warning: no GITHUB_TOKEN set; limited to 60 GitHub API requests/hour.")
 
-    conn = psycopg2.connect(**DB)
+    conn = connect()
     try:
         with conn, conn.cursor() as cur:  # one transaction: all or nothing
             repo_id, repo_url = ingest_repository(cur)
