@@ -18,7 +18,7 @@ from typing import Any
 from neo4j import READ_ACCESS, Driver
 
 from retrieval.backend import get_graph_driver
-from retrieval.components import match_component
+from retrieval.components import changes_with_everything, match_component
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 from retrieval.neo4j_search import to_commit_ref
 from retrieval.people import match_rank
@@ -70,9 +70,9 @@ RETURN {_PERSON}, aliases, coalesce(p.commit_count, authored) AS commit_count,
 
 PERSON_COMPONENTS = f"""
 MATCH (p:Contributor {{contributor_id: $id}})-[e:CONTRIBUTED_TO]->(c:Component)
-RETURN c.component_key AS key, {_PERSON}, coalesce(e.score, 0.0) AS score, {_ACTIVITY}
-ORDER BY score DESC, key
-LIMIT $limit
+RETURN c.component_key AS key, {_PERSON}, coalesce(e.score, 0.0) AS score, {_ACTIVITY},
+       EXISTS {{ (p)-[:EXPERT_IN]->(c) }} AS is_expert
+ORDER BY key
 """
 
 # The same columns as the topic search returns, so to_commit_ref() reads them; merge commits skipped.
@@ -163,6 +163,22 @@ def get_component_contributors(component: str, *, driver: Driver | None = None) 
     return [ContributorRow(**_activity(row, key)) for row in _read(driver, CONTRIBUTORS, key=key)]
 
 
+def split_components(rows: list[dict[str, Any]]) -> tuple[list[ExpertRow], list[ContributorRow]]:
+    """A person's components (PERSON_COMPONENTS rows) as "expert in" and "also worked on".
+
+    Expert components come most commits first: ordering by share alone would put tiny folders,
+    where they are the only person, ahead of the components they built. The rest come most
+    active first. In both lists the repository root and test folders come last, since they change
+    along with almost every feature. Up to TOP_COMPONENTS_IN_PROFILE each.
+    """
+    experts = [ExpertRow(**_activity(row, row["key"]), score=float(row["score"])) for row in rows if row.get("is_expert")]
+    experts.sort(key=lambda r: (changes_with_everything(r.component_key), -r.commit_count, -r.score, r.component_key))
+    others = [ContributorRow(**_activity(row, row["key"])) for row in rows if not row.get("is_expert")]
+    others.sort(key=lambda r: (changes_with_everything(r.component_key), -(r.commit_count + r.review_count),
+                               -r.lines_changed, r.component_key))
+    return experts[:TOP_COMPONENTS_IN_PROFILE], others[:TOP_COMPONENTS_IN_PROFILE]
+
+
 def get_contributor_activity(name: str, *, driver: Driver | None = None) -> ContributorProfile | None:
     """One person's profile: totals, top components and recent commits. None if nobody matches.
 
@@ -188,8 +204,10 @@ def get_contributor_activity(name: str, *, driver: Driver | None = None) -> Cont
     if others:
         log.info("   also matched: %s", ", ".join(o.display_name for o in others))
 
-    components = _read(driver, PERSON_COMPONENTS, id=person.contributor_id, limit=TOP_COMPONENTS_IN_PROFILE)
+    components = _read(driver, PERSON_COMPONENTS, id=person.contributor_id)
     commits = _read(driver, RECENT_COMMITS, id=person.contributor_id, limit=RECENT_COMMITS_IN_PROFILE)
+    expert_in, worked_on = split_components(components)
+    known = {person.display_name.lower(), (person.github_login or "").lower()}
     return ContributorProfile(
         contributor=person,
         first_active=_to_datetime(best.get("first_active")),
@@ -197,7 +215,9 @@ def get_contributor_activity(name: str, *, driver: Driver | None = None) -> Cont
         commit_count=int(best["commit_count"]),
         pr_count=int(best["pr_count"]),
         review_count=int(best["review_count"]),
-        top_components=[ExpertRow(**_activity(row, row["key"]), score=float(row["score"])) for row in components],
+        top_components=expert_in,
+        other_components=worked_on,
+        other_names=sorted({alias for alias in best["aliases"] if alias.lower() not in known}),
         recent_commits=[ref for ref in map(to_commit_ref, commits) if ref is not None],
         other_matches=others,
     )

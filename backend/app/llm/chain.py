@@ -29,7 +29,7 @@ from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from retrieval import traversal, vector_search
-from retrieval.components import ROOT, is_test_component
+from retrieval.components import changes_with_everything
 from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit
 
 log = logging.getLogger(__name__)
@@ -92,12 +92,6 @@ def retrieve_structural(plan: QueryPlan) -> PipelineState:
     return update
 
 
-def _changes_with_everything(component_key: str) -> bool:
-    """The repository root (README, build files) and test folders change along with most features."""
-    name = component_key.split(":", 1)[-1]
-    return name == ROOT or is_test_component(name)
-
-
 def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], limit: int) -> list[str]:
     """Component keys touched by the most hits, most-touched first (ties keep first-seen order).
 
@@ -106,7 +100,7 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
     """
     counts = Counter(key for hit in [*commit_hits, *pr_hits] for key in hit.component_keys)
     ranked = [key for key, _ in counts.most_common()]
-    specific = [key for key in ranked if not _changes_with_everything(key)]
+    specific = [key for key in ranked if not changes_with_everything(key)]
     return (specific or ranked)[:limit]
 
 

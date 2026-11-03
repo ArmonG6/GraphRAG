@@ -84,9 +84,9 @@ is still Private), and set it back to Private afterwards: anyone with the URL ca
 ### Run on real data
 
 Topic questions such as "Who worked on Jira API token authentication?" can be answered from the
-ingested repo through Neo4j, and so can expert questions such as "Who is the expert on the checker
-component?", from expertise scores per component. Person questions ("What has Preslav worked on?")
-are not built for Neo4j yet. For a complete setup from scratch, with every command, see
+ingested repo through Neo4j, and so can expert and person questions such as "Who is the expert on
+the checker component?" and "What has Preslav worked on?", from expertise scores per component.
+For a complete setup from scratch, with every command, see
 [`docs/local-setup.md`](docs/local-setup.md).
 
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
@@ -130,9 +130,9 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 
 - Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
   comment ingestion, LLM commit enrichment (tested on todocheck), commit embeddings with topic search
-  over Neo4j, the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
-- In progress: Neo4j graph loader (`feature/neo4j-import`); expertise per component (experts and
-  contributors per component work on Neo4j; person profiles are next).
+  over Neo4j, expertise scores per component with expert, contributor and person lookups over Neo4j,
+  the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
+- In progress: Neo4j graph loader (`feature/neo4j-import`).
 - Planned: loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
 
 ## Team

@@ -149,7 +149,15 @@ class ContributorProfile(BaseModel):
     commit_count: int = Field(default=0, ge=0, description="Non-excluded commits across all components.")
     pr_count: int = Field(default=0, ge=0, description="Pull requests opened.")
     review_count: int = Field(default=0, ge=0, description="Reviews submitted.")
-    top_components: list[ExpertRow] = Field(default_factory=list, description="Components ranked by this person's expertise score, best first.")
+    top_components: list[ExpertRow] = Field(default_factory=list, description="Components this person is an expert in, most relevant first.")
+    other_components: list[ContributorRow] = Field(
+        default_factory=list,
+        description="Other components they worked on without being an expert there, most active first.",
+    )
+    other_names: list[str] = Field(
+        default_factory=list,
+        description='Other names they appear under, e.g. git author names on their commits ("Preslav Mihaylov").',
+    )
     recent_commits: list[CommitRef] = Field(default_factory=list, description="Latest non-excluded commits, newest first.")
     other_matches: list[ContributorRef] = Field(
         default_factory=list,

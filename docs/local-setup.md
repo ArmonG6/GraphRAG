@@ -197,14 +197,14 @@ Questions that work on real data:
 - Who built the option to ignore files and folders?
 - Who is the expert on the checker component?
 - Who has worked on the config folder?
+- What has Preslav worked on?
+- What is mehdy an expert in?
 
 Each answer cites real commits and people, and the graph below it shows how they connect. Click
 **Enlarge graph** to drag and zoom it.
 
 Not working yet, so don't be surprised:
 
-- **Person questions** ("What has Preslav worked on?") answer "I couldn't find anything":
-  person profiles on Neo4j are not built yet.
 - **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
   not used yet.
 

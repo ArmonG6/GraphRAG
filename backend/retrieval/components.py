@@ -42,6 +42,13 @@ def is_test_component(name: str) -> bool:
     return name.lower() in TEST_FOLDERS
 
 
+def changes_with_everything(component_key: str) -> bool:
+    """The repository root (README, build files) and test folders change along with most features,
+    so lists of "where someone worked" or "what a topic is about" put them last."""
+    name = component_key.split(":", 1)[-1]
+    return name == ROOT or is_test_component(name)
+
+
 def _squash(text: str) -> str:
     """Lowercase letters and digits only: 'Issue-Tracker' -> 'issuetracker', '(root)' -> 'root'."""
     return "".join(re.findall(r"[a-z0-9]+", text.lower()))

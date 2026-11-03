@@ -266,9 +266,18 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
         f"{who}{login} · active {_date(p.first_active)} to {_date(p.last_active)} · "
         f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'review')}"
     ]
+    if p.other_names:
+        lines.append("  also appears in git as: " + ", ".join(llm_safe(n) for n in p.other_names))
     if p.top_components:
-        parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f})" for r in p.top_components]
-        lines.append("  top components: " + ", ".join(parts))
+        parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f}, {_count(r.commit_count, 'commit')})"
+                 for r in p.top_components]
+        lines.append("  expert in: " + ", ".join(parts))
+    elif p.other_components:
+        lines.append("  expert in: no component")
+    if p.other_components:
+        parts = [f"{_component(reg, r.component_key)} ({_count(r.commit_count, 'commit')}, "
+                 f"{_count(r.review_count, 'review')})" for r in p.other_components]
+        lines.append("  also worked on: " + ", ".join(parts))
     for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
         lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(llm_safe(c.message), TITLE_CHARS)}")
     if p.other_matches:
@@ -532,6 +541,9 @@ def _build_path(
         for row in p.top_components:
             path.edge(person, "EXPERT_IN", ("component", row.component_key),
                       score=row.score, commit_count=row.commit_count, review_count=row.review_count)
+        for row in p.other_components:
+            path.edge(person, "CONTRIBUTED_TO", ("component", row.component_key),
+                      commit_count=row.commit_count, review_count=row.review_count)
         for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
             path.edge(person, "AUTHORED", ("commit", c.sha))
 

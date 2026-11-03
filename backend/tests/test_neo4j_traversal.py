@@ -85,10 +85,10 @@ class FakeDriver:
             rows = self.people
         elif "llm_summary" in query:
             rows = self.commits
-        elif "EXPERT_IN" in query:
-            rows = self.experts
         elif "contributor_id: $id" in query:
             rows = self.person_components
+        elif "EXPERT_IN" in query:
+            rows = self.experts
         elif "CONTRIBUTED_TO" in query:
             rows = self.contributors
         else:
@@ -186,9 +186,24 @@ A_COMMIT = {"sha": "b2701e29396f0bd38dc48cd5b5009d42d9597617", "repo": REPO,
             "paths": ["README.md", "issuetracker/internal/jira/jira.go"]}
 
 
+def a_component(name, is_expert, score, commits, reviews=0, lines=100):
+    return {"key": f"{REPO}:{name}", "is_expert": is_expert} | person(
+        "github:7642330", "Pres Mihaylov", "presmihaylov", score=score, commit_count=commits,
+        review_count=reviews, lines_changed=lines)
+
+
+PRES_COMPONENTS = [
+    a_component("images", True, 1.0, 3),          # tiny folder, only him: 100%, but few commits
+    a_component("checker", True, 0.59, 9),
+    a_component("issuetracker", True, 0.57, 21),
+    a_component(ROOT, False, 0.05, 2, lines=500),
+    a_component("testing", True, 0.55, 43),     # an expert, but test folders go last
+    a_component("config", False, 0.08, 4, reviews=3),
+]
+
+
 def profile_driver():
-    return FakeDriver(people=PEOPLE, commits=[A_COMMIT], person_components=[
-        {"key": f"{REPO}:checker"} | person("github:7642330", "Pres Mihaylov", "presmihaylov", score=0.59)])
+    return FakeDriver(people=PEOPLE, commits=[A_COMMIT], person_components=PRES_COMPONENTS)
 
 
 def test_a_profile_is_found_through_a_git_author_name():
@@ -198,8 +213,10 @@ def test_a_profile_is_found_through_a_git_author_name():
     assert (profile.contributor.contributor_id, profile.contributor.display_name) == ("github:7642330", "Pres Mihaylov")
     assert (profile.commit_count, profile.pr_count, profile.review_count) == (135, 60, 52)
     assert profile.last_active == WHEN and profile.first_active.year == 2020
-    [top] = profile.top_components
-    assert (top.component_key, top.score, top.commit_count) == (f"{REPO}:checker", 0.59, 9)
+    assert profile.other_names == ["Preslav Mihaylov", "preslavmihaylov"]  # how "Preslav" found him
+    assert [r.component_key.split(":")[1] for r in profile.top_components] == ["issuetracker", "checker", "images", "testing"]
+    assert profile.top_components[1].score == 0.59
+    assert [r.component_key.split(":")[1] for r in profile.other_components] == ["config", ROOT]
     [recent] = profile.recent_commits
     assert recent.sha.startswith("b2701e2") and recent.summary == "Adds API token authentication for Jira."
     assert recent.component_keys == [f"{REPO}:{ROOT}", f"{REPO}:issuetracker"]
@@ -207,6 +224,19 @@ def test_a_profile_is_found_through_a_git_author_name():
     assert driver.calls[0][1] == {"q": "preslav"}
     assert all(params.get("id") == "github:7642330" for _, params in driver.calls[1:])
     assert all(mode == READ_ACCESS for mode in driver.access_modes)
+
+
+def test_profile_lists_are_capped():
+    rows = [a_component(f"pkg{i}", i % 2 == 0, 0.5, i + 1) for i in range(14)]
+    experts, others = nt.split_components(rows)
+    assert len(experts) == len(others) == nt.TOP_COMPONENTS_IN_PROFILE
+    assert experts[0].commit_count == 13 and others[0].commit_count == 14
+
+
+def test_names_already_shown_are_not_repeated_as_other_names():
+    driver = profile_driver()
+    driver.people = [PEOPLE[0] | {"aliases": ["Pres Mihaylov", "presmihaylov", "Preslav Mihaylov"]}]
+    assert nt.get_contributor_activity("Preslav", driver=driver).other_names == ["Preslav Mihaylov"]
 
 
 def test_an_ambiguous_name_profiles_the_best_match_and_lists_the_others():

@@ -143,6 +143,10 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
                       + [r.submitted_at for r in reviews if r.submitted_at])
     top_components = sorted((r for r in stub_data.EXPERT_ROWS if r.contributor.contributor_id == pid),
                             key=lambda r: r.score, reverse=True)
+    expert_keys = {r.component_key for r in top_components}
+    other_components = sorted((r for r in stub_data.CONTRIBUTOR_ROWS
+                               if r.contributor.contributor_id == pid and r.component_key not in expert_keys),
+                              key=lambda r: (r.commit_count + r.review_count, r.lines_changed), reverse=True)
 
     return ContributorProfile(
         contributor=person,
@@ -152,6 +156,7 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
         pr_count=len(prs),
         review_count=len(reviews),
         top_components=top_components,
+        other_components=other_components,
         recent_commits=commits[:RECENT_COMMITS_IN_PROFILE],
         other_matches=[p for _, p in ranked[1:]],
     ).model_copy(deep=True)
