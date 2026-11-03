@@ -241,8 +241,10 @@ def render_experts_header(reg: TagRegistry, component_key: str) -> str:
     return f"## Experts on {_component(reg, component_key)}"
 
 
-def render_contributors_header(reg: TagRegistry, component_key: str) -> str:
-    return f"## Contributors to {_component(reg, component_key)}"
+def render_contributors_header(reg: TagRegistry, component_key: str, total: int | None = None) -> str:
+    """`total`: how many contributors the component has, so the answer never has to count them."""
+    count = f" ({_count(total, 'contributor')} in total)" if total is not None else ""
+    return f"## Contributors to {_component(reg, component_key)}{count}"
 
 
 def render_prs_header(topic: str | None) -> str:
@@ -387,7 +389,8 @@ def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cyphe
     for key, rows in _group_by_component(experts).items():
         sections.append(_Section("experts", "expert", lambda reg, k=key: render_experts_header(reg, k), rows, render_expert))
     for key, rows in _group_by_component(contributors).items():
-        sections.append(_Section("contributors", "contributor", lambda reg, k=key: render_contributors_header(reg, k),
+        sections.append(_Section("contributors", "contributor",
+                                 lambda reg, k=key, n=len(rows): render_contributors_header(reg, k, n),
                                  rows, render_contributor))
     if pr_hits:
         sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic), list(pr_hits), render_pr))

@@ -93,3 +93,26 @@ def test_root_and_test_folders_only_count_for_experts_when_nothing_else_was_touc
     busy = [hit("(root)", "testing", "traverser"), hit("(root)", "testing", "config"), hit("(root)", "traverser")]
     assert top_components(busy, [], 2) == ["o/r:traverser", "o/r:config"]
     assert top_components([hit("(root)"), hit("(root)", "tests")], [], 2) == ["o/r:(root)", "o/r:tests"]
+
+
+# --- Component names that match no component ------------------------------------------------
+
+def test_a_component_question_about_a_non_component_is_searched_as_a_topic():
+    # "caching logic" is no component name; it was searched for, so the question still gets an answer
+    update = retrieve_structural(QueryPlan(type="structural", component="caching logic", time_range="this year"))
+    assert update["plan"] == QueryPlan(type="topical", topic_text="caching logic", time_range="this year")
+    assert update["commit_hits"] and update["experts"]
+    assert "contributors" not in update
+    assert update["notes"][-1] == 'No component is called "caching logic", so it was searched for as a topic.'
+    assert update["notes"][0].startswith('The time limit "this year"')
+
+
+def test_a_known_component_is_still_looked_up_directly():
+    update = retrieve_structural(QueryPlan(type="structural", component="cache"))
+    assert "plan" not in update and "commit_hits" not in update and update["contributors"]
+
+
+def test_a_topic_filter_on_a_non_component_searches_everything_and_says_so():
+    update = retrieve_topical(QueryPlan(type="topical", topic_text="caching", component="payments"))
+    assert update["commit_hits"]  # the filter would have matched nothing
+    assert update["notes"] == ['No component is called "payments", so the search covers the whole repository.']

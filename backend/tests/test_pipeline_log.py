@@ -1,4 +1,5 @@
 import io
+import re
 import logging
 from contextlib import contextmanager
 
@@ -83,3 +84,14 @@ def test_the_api_turns_the_step_log_on_at_startup(monkeypatch):
     with TestClient(api.app):
         pass
     assert calls == [()]
+
+
+def test_an_unknown_component_is_searched_for_as_a_topic_and_logged():
+    model = FakeChatModel(responses=['{"type": "structural", "component": "caching logic"}', ANSWER])
+    with step_log("INFO") as out:
+        state = answer_question("Who knows the caching logic subsystem?", model)
+    text = out.getvalue()
+    assert '2. Look up component "caching logic" in the graph' in text
+    assert 'no component is called "caching logic"; searching for it as a topic instead' in text
+    assert re.search(r"   found \d+ commits?, \d+ pull requests?, \d+ experts?", text)  # the search's results
+    assert state["plan"].type == "topical" and "## Commits matching" in state["context"].text

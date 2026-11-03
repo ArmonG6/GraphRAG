@@ -82,13 +82,25 @@ def retrieve_structural(plan: QueryPlan) -> PipelineState:
 
     Callers only route here when the plan names at least one of them. The repo
     filter is not applied: these tools work on a single repository.
+
+    A component name that matches no component ("the authentication module" when the folder is
+    authmanager) is searched for as a topic instead, so the question still gets an answer.
+    The returned plan is then the topical one, so the answer is written from search results.
     """
     update: PipelineState = {"notes": _time_notes(plan)}
     if plan.person:
         update["profile"] = traversal.get_contributor_activity(plan.person)
-    if plan.component:
-        update["experts"] = traversal.get_experts_for_component(plan.component)
-        update["contributors"] = traversal.get_component_contributors(plan.component)
+    if not plan.component:
+        return update
+    key = traversal.resolve_component_key(plan.component)  # matched once; the lookups get the key
+    if key is None:
+        log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
+        topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
+        found = retrieve_topical(topical)
+        notes = update["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
+        return {**update, **found, "notes": notes, "plan": topical}
+    update["experts"] = traversal.get_experts_for_component(key)
+    update["contributors"] = traversal.get_component_contributors(key)
     return update
 
 
@@ -111,8 +123,13 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
     component's whole history, not only from the matching commits.
     """
     topic = plan.topic_text or ""
-    commit_hits = vector_search.search_commits_by_topic(topic, repo=plan.repo, component=plan.component)
-    pr_hits = vector_search.search_prs_by_topic(topic, repo=plan.repo, component=plan.component)
+    notes = _time_notes(plan)
+    component = traversal.resolve_component_key(plan.component) if plan.component else None
+    if plan.component and component is None:
+        # Filtering on a component that doesn't exist would find nothing: search everything instead.
+        notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
+    commit_hits = vector_search.search_commits_by_topic(topic, repo=plan.repo, component=component)
+    pr_hits = vector_search.search_prs_by_topic(topic, repo=plan.repo, component=component)
     experts = [
         row
         for key in top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)
@@ -122,7 +139,7 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
         "commit_hits": commit_hits,
         "pr_hits": pr_hits,
         "experts": experts,
-        "notes": _time_notes(plan),
+        "notes": notes,
     }
     if plan.person:
         update["profile"] = traversal.get_contributor_activity(plan.person)

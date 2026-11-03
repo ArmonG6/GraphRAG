@@ -43,7 +43,7 @@ def test_sections_appear_in_priority_order():
         "## Contributor profile",
         "## Experts on [Component2] cache",
         "## Experts on [Component1] api",
-        "## Contributors to [Component3] storage",
+        "## Contributors to [Component3] storage (1 contributor in total)",
         '## Pull requests matching "cache"',
         '## Commits matching "cache"',
         "## Query results",
@@ -120,3 +120,11 @@ def test_failed_query_is_reported_not_treated_as_data():
 def test_query_with_no_rows():
     ctx = assemble_context(cypher=QueryResult(ok=True, query="MATCH ..."))
     assert "Query returned no rows." in ctx.text
+
+
+def test_the_contributors_heading_gives_the_total_so_the_answer_never_counts():
+    from retrieval.traversal import get_component_contributors
+
+    rows = get_component_contributors("api")
+    text = assemble_context(contributors=rows).text
+    assert f"## Contributors to [Component1] api ({len(rows)} contributors in total)" in text

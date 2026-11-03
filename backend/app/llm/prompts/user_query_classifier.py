@@ -29,8 +29,9 @@ Rules:
 or compare them. It can be answered by following relationships in the graph.
 - topical: the question is about a feature, behaviour or concept that must first be \
 found by searching commit and pull request descriptions.
-- A concept such as "caching logic" is a topic. "The cache component" or "the cache \
-folder" is a component.
+- A concept such as "caching logic" is a topic. A named part of the code is a component: \
+"the cache component", "the cache folder", "the storage subsystem", "the api module", \
+"the auth package" or "the utils directory". Put just its name in component ("storage").
 - unsupported: anything not about this repository's contributors, code or history, \
 including requests to write code, general knowledge, and opinions.
 - Never judge or rank people's worth, skill or performance. Such questions are unsupported.
@@ -50,6 +51,10 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(type="structural", component="api", repo="acme/shop")),
     ("What is @samlee an expert in?",
      QueryPlan(type="structural", person="@samlee")),
+    ("Who knows the storage subsystem best?",
+     QueryPlan(type="structural", component="storage")),
+    ("Who maintains the api module?",
+     QueryPlan(type="structural", component="api")),
     # topical
     ("Who knows the caching logic?",
      QueryPlan(type="topical", topic_text="caching logic")),
