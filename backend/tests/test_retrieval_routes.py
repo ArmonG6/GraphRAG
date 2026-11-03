@@ -78,3 +78,18 @@ def test_time_range_adds_a_note_on_both_routes():
     note = 'The time limit "last 3 months" could not be applied; results cover all history.'
     assert retrieve_structural(QueryPlan(type="structural", person="Ada", time_range="last 3 months"))["notes"] == [note]
     assert retrieve_topical(QueryPlan(type="topical", topic_text="cache", time_range="last 3 months"))["notes"] == [note]
+
+
+def test_root_and_test_folders_only_count_for_experts_when_nothing_else_was_touched():
+    from datetime import datetime, timezone
+
+    from retrieval.models import CommitHit, ContributorRef
+
+    def hit(*components):
+        return CommitHit(sha="a" * 40, repo="o/r", message="m", committed_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                         author=ContributorRef(contributor_id="github:1", display_name="Ada"),
+                         component_keys=[f"o/r:{c}" for c in components], similarity=0.5)
+
+    busy = [hit("(root)", "testing", "traverser"), hit("(root)", "testing", "config"), hit("(root)", "traverser")]
+    assert top_components(busy, [], 2) == ["o/r:traverser", "o/r:config"]
+    assert top_components([hit("(root)"), hit("(root)", "tests")], [], 2) == ["o/r:(root)", "o/r:tests"]

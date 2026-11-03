@@ -29,6 +29,7 @@ from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from retrieval import traversal, vector_search
+from retrieval.components import ROOT, is_test_component
 from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit
 
 log = logging.getLogger(__name__)
@@ -91,10 +92,22 @@ def retrieve_structural(plan: QueryPlan) -> PipelineState:
     return update
 
 
+def _changes_with_everything(component_key: str) -> bool:
+    """The repository root (README, build files) and test folders change along with most features."""
+    name = component_key.split(":", 1)[-1]
+    return name == ROOT or is_test_component(name)
+
+
 def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], limit: int) -> list[str]:
-    """Component keys touched by the most hits, most-touched first (ties keep first-seen order)."""
+    """Component keys touched by the most hits, most-touched first (ties keep first-seen order).
+
+    The repository root and test folders only count when the hits touch nothing else: they
+    change along with almost every feature, so they would push out the code the topic is about.
+    """
     counts = Counter(key for hit in [*commit_hits, *pr_hits] for key in hit.component_keys)
-    return [key for key, _ in counts.most_common(limit)]
+    ranked = [key for key, _ in counts.most_common()]
+    specific = [key for key in ranked if not _changes_with_everything(key)]
+    return (specific or ranked)[:limit]
 
 
 def retrieve_topical(plan: QueryPlan) -> PipelineState:
@@ -159,6 +172,12 @@ def _log_found(update: PipelineState, seconds: float) -> None:
         log.info("     %.2f  %s  %s  (%s)", hit.similarity, hit.sha[:7], _first_line(hit.message), hit.author.display_name)
     if len(hits) > HITS_LOGGED:
         log.info("     ... and %d more", len(hits) - HITS_LOGGED)
+    experts_by_component: dict[str, list[ExpertRow]] = {}
+    for row in update.get("experts", []):
+        experts_by_component.setdefault(row.component_key, []).append(row)
+    for key, rows in experts_by_component.items():
+        log.info("     experts in %s: %s", key.split(":", 1)[-1],
+                 ", ".join(f"{r.contributor.display_name} {r.score:.0%}" for r in rows))
     for note in update.get("notes", []):
         log.info("   note: %s", note)
 
@@ -359,11 +378,15 @@ def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> Assembled
         notes=retrieved.get("notes", []),
     )
     out(f'=== Topic search on the real graph: "{topic}"')
-    out(f"Retrieved {len(hits)} commits, {len(retrieved.get('pr_hits', []))} pull requests and "
-        f"{len(retrieved.get('experts', []))} experts (PRs and experts need ingestion and graph enrichment first).")
+    out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')} and "
+        f"{_plural(len(retrieved.get('experts', [])), 'expert')} (pull requests aren't in the graph yet; experts come "
+        f"from python -m ingestion.expertise).")
     for hit in hits:
         first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
         out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
+    for row in retrieved.get("experts", []):
+        out(f"  expert in {row.component_key.split(':', 1)[-1]}: {row.contributor.display_name} "
+            f"({row.score:.0%}, {row.commit_count} commits, {row.review_count} reviews)")
     out("")
     out(f"--- Context the answer LLM would read ({len(context.text)} characters):")
     out(context.text)

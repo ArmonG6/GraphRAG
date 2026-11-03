@@ -5,9 +5,18 @@ A component is a top-level folder of a repository, keyed "owner/repo:folder"
 belong to the "(root)" component, so work on the entry point and build files still counts.
 """
 
+import re
 from collections.abc import Iterable
 
 ROOT = "(root)"
+
+# Words people put around a component's name ("the issue tracker subsystem"), dropped when matching.
+FILLER_WORDS = frozenset({
+    "the", "a", "an", "of", "component", "components", "subsystem", "subsystems", "module", "modules",
+    "folder", "folders", "directory", "directories", "dir", "package", "packages", "area", "part",
+    "code", "file", "files", "repo", "repository",
+})
+ROOT_ALIASES = frozenset({"root", "toplevel"})
 
 # Folder names that hold tests; their components are flagged, not weighted differently.
 TEST_FOLDERS = frozenset({"test", "tests", "testing", "__tests__", "spec", "specs"})
@@ -31,3 +40,34 @@ def component_keys(repo: str, paths: Iterable[str]) -> list[str]:
 
 def is_test_component(name: str) -> bool:
     return name.lower() in TEST_FOLDERS
+
+
+def _squash(text: str) -> str:
+    """Lowercase letters and digits only: 'Issue-Tracker' -> 'issuetracker', '(root)' -> 'root'."""
+    return "".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _singular(word: str) -> str:
+    return word[:-1] if word.endswith("s") and len(word) > 3 else word
+
+
+def match_component(query: str, names: Iterable[str]) -> str | None:
+    """The component name `query` refers to, the way people say it, or None.
+
+    'the issue tracker subsystem' -> 'issuetracker', 'matcher' -> 'matchers', 'root files' -> '(root)'.
+    Case, spaces, dashes, plurals and words such as "component" or "module" don't matter. There
+    is no guessing beyond that: a name that matches no component returns None.
+    """
+    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in FILLER_WORDS]
+    wanted = "".join(words) or _squash(query)  # a folder really named "code" is still found
+    if wanted in ROOT_ALIASES:
+        wanted = _squash(ROOT)
+    if not wanted:
+        return None
+    names = list(names)
+    for same in (lambda name: _squash(name) == wanted,
+                 lambda name: _singular(_squash(name)) == _singular(wanted)):
+        for name in names:
+            if same(name):
+                return name
+    return None

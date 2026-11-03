@@ -189,21 +189,22 @@ Open http://localhost:5173.
 
 ## 7. Check that it works
 
-Questions that work on real data (topic questions):
+Questions that work on real data:
 
 - Who worked on Jira API token authentication?
 - Who worked on GitLab support?
 - Who added support for new programming languages?
 - Who built the option to ignore files and folders?
+- Who is the expert on the checker component?
+- Who has worked on the config folder?
 
 Each answer cites real commits and people, and the graph below it shows how they connect. Click
 **Enlarge graph** to drag and zoom it.
 
 Not working yet, so don't be surprised:
 
-- **Person and expert questions** ("What has Preslav worked on?", "Who is the expert on the
-  checker component?") answer "I couldn't find anything": the expertise scores are in Neo4j, but
-  the app doesn't read them yet.
+- **Person questions** ("What has Preslav worked on?") answer "I couldn't find anything":
+  person profiles on Neo4j are not built yet.
 - **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
   not used yet.
 

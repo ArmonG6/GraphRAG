@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from app.config import load_local_env
 from retrieval.components import component_key, component_keys, component_name, is_test_component
 from retrieval.models import ContributorRef
-from retrieval.neo4j_search import contributor_for
+from retrieval.people import contributor_for
 
 KIND_WEIGHTS = {"feature": 1.0, "bugfix": 1.0, "refactor": 0.8, "test": 0.6, "chore": 0.4, "docs": 0.3}
 UNKNOWN_KIND_WEIGHT = 0.5  # a commit whose summary has no category (yet)

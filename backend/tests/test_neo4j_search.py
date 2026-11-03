@@ -6,16 +6,11 @@ from neo4j import READ_ACCESS
 from neo4j.time import DateTime as Neo4jDateTime
 
 from app.llm.embedding_provider import FakeEmbedder
-from retrieval import neo4j_search, traversal, vector_search
+from retrieval import neo4j_search, neo4j_traversal, traversal, vector_search
 from retrieval.backend import retrieval_backend
-from retrieval.neo4j_search import (
-    EmbeddingModelMismatch,
-    component_keys,
-    contributor_for,
-    search_commits,
-    to_commit_hit,
-    top_folder,
-)
+from retrieval.components import component_keys
+from retrieval.neo4j_search import EmbeddingModelMismatch, search_commits, to_commit_hit
+from retrieval.people import contributor_for
 
 REPO = "presmihaylov/todocheck"
 WHEN = datetime(2022, 2, 11, 12, 44, 49, tzinfo=timezone.utc)
@@ -36,19 +31,9 @@ def a_row(**overrides):
 
 # --- Mapping the team's graph onto the contract ----------------------------------------
 
-@pytest.mark.parametrize("path, folder", [
-    ("issuetracker/internal/jira/jira.go", "issuetracker"),
-    ("config/auth.go", "config"),
-    ("README.md", None),
-    ("checker\\checker.go", "checker"),   # tolerate Windows-style paths
-])
-def test_top_folder(path, folder):
-    assert top_folder(path) == folder
-
-
-def test_component_keys_skip_root_files_and_deduplicate():
+def test_component_keys_put_root_files_in_root_and_deduplicate():
     paths = ["README.md", "config/a.go", "config/b.go", "issuetracker/x.go"]
-    assert component_keys(REPO, paths) == [f"{REPO}:config", f"{REPO}:issuetracker"]
+    assert component_keys(REPO, paths) == [f"{REPO}:(root)", f"{REPO}:config", f"{REPO}:issuetracker"]
 
 
 def test_linked_author_uses_github_id():
@@ -78,7 +63,7 @@ def test_row_becomes_commit_hit():
     assert hit.committed_at == WHEN and hit.summary is None
     assert hit.file_keys == [f"{REPO}:README.md", f"{REPO}:config/auth.go",
                              f"{REPO}:issuetracker/internal/jira/jira.go"]
-    assert hit.component_keys == [f"{REPO}:config", f"{REPO}:issuetracker"]
+    assert hit.component_keys == [f"{REPO}:(root)", f"{REPO}:config", f"{REPO}:issuetracker"]
     assert (hit.additions, hit.deletions, hit.similarity) == (130, 39, 0.802)
 
 
@@ -191,17 +176,24 @@ def test_default_backend_is_the_fake_repo(monkeypatch):
     assert vector_search.search_commits_by_topic("caching")[0].repo == "acme/shop"
 
 
-def test_neo4j_backend_routes_topic_search_and_empties_the_rest(monkeypatch):
+def test_neo4j_backend_routes_search_and_component_lookups_to_the_graph(monkeypatch):
     monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
     calls = []
     monkeypatch.setattr(neo4j_search, "search_commits",
                         lambda topic, repo=None, component=None, limit=10: calls.append((topic, repo, component, limit)) or [])
-    assert vector_search.search_commits_by_topic("caching", component="cache", limit=3) == []
-    assert calls == [("caching", None, "cache", 3)]
-    assert vector_search.search_prs_by_topic("caching") == []
-    assert traversal.get_experts_for_component("cache") == []
-    assert traversal.get_component_contributors("cache") == []
-    assert traversal.get_contributor_activity("ada") is None
+    monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
+                        lambda component, repo=None: f"{REPO}:cache" if component == "the cache module" else None)
+    monkeypatch.setattr(neo4j_traversal, "get_experts_for_component", lambda component, limit=5: ["expert", component, limit])
+    monkeypatch.setattr(neo4j_traversal, "get_component_contributors", lambda component: ["contributor", component])
+
+    # the search's component filter is matched like the lookups ("the cache module" -> its key)
+    assert vector_search.search_commits_by_topic("caching", component="the cache module", limit=3) == []
+    assert vector_search.search_commits_by_topic("caching", component="nothing like it") == []
+    assert calls == [("caching", None, f"{REPO}:cache", 3), ("caching", None, "nothing like it", 10)]
+    assert vector_search.search_prs_by_topic("caching") == []  # pull requests aren't in the graph yet
+    assert traversal.get_experts_for_component("cache") == ["expert", "cache", 5]
+    assert traversal.get_component_contributors("cache") == ["contributor", "cache"]
+    assert traversal.get_contributor_activity("ada") is None  # person profiles on Neo4j come next
 
 
 def test_unknown_backend_is_rejected(monkeypatch):

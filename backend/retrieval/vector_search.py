@@ -66,6 +66,8 @@ def search_commits_by_topic(
     files and their top-level folders (components). See retrieval/neo4j_search.py.
     """
     if use_neo4j():
+        if component:  # "the issue tracker subsystem" -> its component key, as the expert lookups do
+            component = resolve_component_key(component, repo) or component
         return neo4j_search.search_commits(topic, repo=repo, component=component, limit=limit)
     valid, component_key = _scope(repo, component)
     if not valid:

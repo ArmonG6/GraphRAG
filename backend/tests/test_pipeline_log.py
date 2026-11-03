@@ -35,7 +35,8 @@ def test_a_topic_question_logs_each_step():
     text = out.getvalue()
     for line in ('=== Question: "Who knows the caching logic?" (model: FakeChatModel)',
                  '1. Classify (LLM, ', 'topic question, topic "caching logic"',
-                 '2. Search for "caching logic"', "   found ", "3. Context for the LLM: ",
+                 '2. Search for "caching logic"', "   found ", "     experts in cache: Ada Park ",
+                 "3. Context for the LLM: ",
                  "4. Answer (LLM, ", "none made up", "=== Done in "):
         assert line in text
     assert "exactly as the LLM" not in text  # the full context is DEBUG only

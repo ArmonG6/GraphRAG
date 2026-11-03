@@ -1,15 +1,13 @@
 """Graph traversals for structural questions (who works on what).
 
-STUB: these functions answer from `retrieval.stub_data`. Each docstring ends with
-how the real Neo4j version will work; signatures and return models are final.
+By default these functions answer from `retrieval.stub_data` (the fake acme/shop repo).
+With RETRIEVAL_BACKEND=neo4j, the component lookups read the expertise scores in the team's
+graph instead (retrieval/neo4j_traversal.py, written by ingestion/expertise.py). Person
+profiles on Neo4j are not built yet and return None. Signatures and return models are final.
 Docstrings are written for the LLM that chooses between tools.
-
-With RETRIEVAL_BACKEND=neo4j they return no results for now: the team's graph has
-no components, expertise scores or reviews yet (they come with graph enrichment),
-and mixing fake experts into answers about the real repository would be wrong.
 """
 
-from retrieval import stub_data
+from retrieval import neo4j_traversal, stub_data
 from retrieval.backend import use_neo4j
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 
@@ -19,9 +17,11 @@ RECENT_COMMITS_IN_PROFILE = 5
 def resolve_component_key(component: str, repo: str | None = None) -> str | None:
     """Turn a component name ("cache") or full key ("owner/repo:cache") into a component_key.
 
-    Returns None if no component matches. Real version: look up
-    Component.component_key / Component.name in Neo4j.
+    Returns None if no component matches. On Neo4j, names are matched the way people say them
+    ("the issue tracker subsystem" finds "issuetracker"; see retrieval.components.match_component).
     """
+    if use_neo4j():
+        return neo4j_traversal.resolve_component_key(component, repo)
     wanted = component.strip().strip("/").lower()
     for key, name in stub_data.COMPONENTS.items():
         if repo and not key.startswith(f"{repo}:"):
@@ -48,11 +48,12 @@ def get_experts_for_component(component: str, limit: int = 5) -> list[ExpertRow]
     Returns:
         ExpertRows sorted by score (highest first); empty if the component is unknown.
 
-    Real version: MATCH (c:Contributor)-[e:EXPERT_IN]->(:Component {component_key: $key})
-    WHERE NOT c.is_bot RETURN ... ORDER BY e.score DESC LIMIT $limit.
+    On Neo4j: MATCH (p:Contributor)-[e:EXPERT_IN]->(:Component {component_key: $key})
+    WHERE NOT p.is_bot ... ORDER BY e.score DESC LIMIT $limit. The score is the person's share
+    of the component's work (0 to 1); experts have at least 2 commits and 10% of it.
     """
     if use_neo4j():
-        return []  # no EXPERT_IN scores in the team's graph yet
+        return neo4j_traversal.get_experts_for_component(component, limit)
     key = resolve_component_key(component)
     if key is None:
         return []
@@ -75,11 +76,11 @@ def get_component_contributors(component: str) -> list[ContributorRow]:
         ContributorRows sorted by activity (commits + reviews, most first);
         empty if the component is unknown.
 
-    Real version: aggregate (Contributor)-[:AUTHORED]->(Commit)-[:MODIFIES]->(File)
-    -[:BELONGS_TO]->(Component) plus REVIEWED on PRs touching the component.
+    On Neo4j: the (Contributor)-[:CONTRIBUTED_TO]->(Component) links that ingestion/expertise.py
+    writes from commits and reviews of other people's pull requests.
     """
     if use_neo4j():
-        return []  # no Component nodes in the team's graph yet
+        return neo4j_traversal.get_component_contributors(component)
     key = resolve_component_key(component)
     if key is None:
         return []
@@ -118,7 +119,7 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
     Identity aliases), then aggregate AUTHORED, OPENED, REVIEWED and EXPERT_IN.
     """
     if use_neo4j():
-        return None  # profiles need components and expertise scores, not in the team's graph yet
+        return None  # person profiles on Neo4j are not built yet
     query = name.strip().lstrip("@").lower()
     if not query:
         return None
