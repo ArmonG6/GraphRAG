@@ -1,5 +1,8 @@
 # Ingest a GitHub repo into Postgres, then run the LLM summaries, in one command.
 #
+# Settings (PG_DSN, the OpenRouter key, GITHUB_TOKEN) come from backend/.env or your
+# terminal; the terminal wins. With backend/.env filled in, the exports below aren't needed.
+#
 # Run (from this folder):
 #   export PGPASSWORD=postgres
 #   export ENRICH_KEY=sk-or-...                                   # not needed with --skip-enrich
