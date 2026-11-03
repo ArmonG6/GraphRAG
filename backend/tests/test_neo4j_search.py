@@ -176,7 +176,7 @@ def test_default_backend_is_the_fake_repo(monkeypatch):
     assert vector_search.search_commits_by_topic("caching")[0].repo == "acme/shop"
 
 
-def test_neo4j_backend_routes_search_and_component_lookups_to_the_graph(monkeypatch):
+def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
     monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
     calls = []
     monkeypatch.setattr(neo4j_search, "search_commits",
@@ -185,6 +185,7 @@ def test_neo4j_backend_routes_search_and_component_lookups_to_the_graph(monkeypa
                         lambda component, repo=None: f"{REPO}:cache" if component == "the cache module" else None)
     monkeypatch.setattr(neo4j_traversal, "get_experts_for_component", lambda component, limit=5: ["expert", component, limit])
     monkeypatch.setattr(neo4j_traversal, "get_component_contributors", lambda component: ["contributor", component])
+    monkeypatch.setattr(neo4j_traversal, "get_contributor_activity", lambda name: ["profile", name])
 
     # the search's component filter is matched like the lookups ("the cache module" -> its key)
     assert vector_search.search_commits_by_topic("caching", component="the cache module", limit=3) == []
@@ -193,7 +194,7 @@ def test_neo4j_backend_routes_search_and_component_lookups_to_the_graph(monkeypa
     assert vector_search.search_prs_by_topic("caching") == []  # pull requests aren't in the graph yet
     assert traversal.get_experts_for_component("cache") == ["expert", "cache", 5]
     assert traversal.get_component_contributors("cache") == ["contributor", "cache"]
-    assert traversal.get_contributor_activity("ada") is None  # person profiles on Neo4j come next
+    assert traversal.get_contributor_activity("ada") == ["profile", "ada"]
 
 
 def test_unknown_backend_is_rejected(monkeypatch):

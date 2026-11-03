@@ -1,9 +1,9 @@
 """Graph traversals for structural questions (who works on what).
 
 By default these functions answer from `retrieval.stub_data` (the fake acme/shop repo).
-With RETRIEVAL_BACKEND=neo4j, the component lookups read the expertise scores in the team's
-graph instead (retrieval/neo4j_traversal.py, written by ingestion/expertise.py). Person
-profiles on Neo4j are not built yet and return None. Signatures and return models are final.
+With RETRIEVAL_BACKEND=neo4j, they read the expertise scores and people in the team's graph
+instead (retrieval/neo4j_traversal.py, written by ingestion/expertise.py). Signatures and
+return models are final.
 Docstrings are written for the LLM that chooses between tools.
 """
 
@@ -115,11 +115,12 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
     Returns:
         The ContributorProfile, or None if nobody matches.
 
-    Real version: fuzzy match on Contributor.display_name / github_login (and
-    Identity aliases), then aggregate AUTHORED, OPENED, REVIEWED and EXPERT_IN.
+    On Neo4j the name is also matched against the git author names on a person's commits,
+    so "Preslav" finds the account named "Pres Mihaylov". Top components are the person's
+    components by their share of the work (CONTRIBUTED_TO.score), experts or not.
     """
     if use_neo4j():
-        return None  # person profiles on Neo4j are not built yet
+        return neo4j_traversal.get_contributor_activity(name)
     query = name.strip().lstrip("@").lower()
     if not query:
         return None

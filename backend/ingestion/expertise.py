@@ -15,10 +15,12 @@ What it writes to Neo4j (the rest of the graph is left as it is):
     (:File)-[:BELONGS_TO]->(:Component)
     (:Author:Contributor {contributor_id: "email:...", name})-[:AUTHORED]->(:Commit)
         authors with no GitHub account; User nodes get the Contributor label too
-    (:Contributor)-[:CONTRIBUTED_TO {commit_count, lines_changed, review_count, last_active}]->(:Component)
+    (:Contributor)-[:CONTRIBUTED_TO {score, commit_count, lines_changed, review_count, last_active}]->(:Component)
         everyone with any activity in the component, bots included (is_bot on the person)
     (:Contributor)-[:EXPERT_IN {score, commit_count, lines_changed, review_count, last_active}]->(:Component)
         the component's experts only
+    Contributor nodes also get commit_count, pr_count, review_count, first_active and last_active,
+    counted over the whole database (pull requests aren't in Neo4j yet).
 
 A component is a top-level folder, or "(root)" for files at the top of the repository (see
 retrieval/components.py). For one person and one component:
@@ -244,6 +246,63 @@ UNLINKED_COMMITS = """
 """
 
 
+# Per person, over the whole database: what a profile shows as "N commits, N PRs, N reviews".
+# Pull requests aren't in Neo4j yet, so these totals are stored on each person's node.
+PERSON_COMMITS = """
+    SELECT c.author_id AS user_id, c.author_name, c.author_email, c.committed_at AS at,
+           u.login, u.name AS user_name, u.type AS user_type
+    FROM commits c LEFT JOIN users u ON u.id = c.author_id
+    WHERE (SELECT count(*) FROM commit_parents p WHERE p.commit_id = c.id) < 2
+"""
+
+PERSON_PULL_REQUESTS = """
+    SELECT p.author_id AS user_id, u.login, u.name AS user_name, u.type AS user_type, p.created_at AS at
+    FROM pull_requests p JOIN users u ON u.id = p.author_id
+"""
+
+# Once per reviewer and pull request, as in the scores; replies on your own pull request don't count.
+PERSON_REVIEWS = """
+    SELECT r.reviewer_id AS user_id, u.login, u.name AS user_name, u.type AS user_type,
+           max(COALESCE(r.submitted_at, p.created_at)) AS at
+    FROM pull_request_reviews r
+    JOIN pull_requests p ON p.id = r.pull_request_id
+    JOIN users u ON u.id = r.reviewer_id
+    WHERE r.reviewer_id IS DISTINCT FROM p.author_id
+    GROUP BY r.reviewer_id, u.login, u.name, u.type, r.pull_request_id
+"""
+
+
+@dataclass
+class PersonTotals:
+    person: ContributorRef
+    commits: int = 0
+    pull_requests: int = 0
+    reviews: int = 0
+    first_active: datetime | None = None
+    last_active: datetime | None = None
+
+
+def person_totals(commits: Iterable[dict], pull_requests: Iterable[dict], reviews: Iterable[dict]) -> list[PersonTotals]:
+    """Add up each person's commits, pull requests opened and reviews (rows from the PERSON_* queries)."""
+    totals: dict[str, PersonTotals] = {}
+    for rows, counter in ((commits, "commits"), (pull_requests, "pull_requests"), (reviews, "reviews")):
+        for row in rows:
+            person = contributor_for(row)
+            t = totals.setdefault(person.contributor_id, PersonTotals(person))
+            setattr(t, counter, getattr(t, counter) + 1)
+            at = row["at"]
+            t.first_active = at if t.first_active is None else min(t.first_active, at)
+            t.last_active = at if t.last_active is None else max(t.last_active, at)
+    return sorted(totals.values(), key=lambda t: t.person.contributor_id)
+
+
+def load_person_totals(conn) -> list[PersonTotals]:
+    have_prs = conn.execute(HAS_REVIEWS).fetchone()["present"]
+    return person_totals(conn.execute(PERSON_COMMITS).fetchall(),
+                         conn.execute(PERSON_PULL_REQUESTS).fetchall() if have_prs else [],
+                         conn.execute(PERSON_REVIEWS).fetchall() if have_prs else [])
+
+
 @dataclass
 class RepoData:
     repo: str
@@ -312,11 +371,13 @@ def graph_rows(data: RepoData, results: list[Expertise]) -> GraphRows:
     authored = [{"contributor_id": person.contributor_id, "commit_id": commit_id} for commit_id, person in data.unlinked]
 
     def link(e: Expertise) -> dict:
-        return {"contributor_id": e.person.contributor_id, "key": e.component, "commit_count": e.commits,
-                "lines_changed": e.lines, "review_count": e.reviews, "last_active": as_utc(e.last_active)}
+        return {"contributor_id": e.person.contributor_id, "key": e.component, "score": round(e.score, 4),
+                "commit_count": e.commits, "lines_changed": e.lines, "review_count": e.reviews,
+                "last_active": as_utc(e.last_active)}
 
+    # Everyone's share goes on CONTRIBUTED_TO too, so a profile can list a non-expert's components.
     contributed = [link(e) for e in results]
-    experts = [link(e) | {"score": round(e.score, 4)} for e in results if e.is_expert]
+    experts = [link(e) for e in results if e.is_expert]
     return GraphRows(components, files, users, authors, authored, contributed, experts)
 
 
@@ -361,7 +422,7 @@ WRITES = [
     ("CONTRIBUTED_TO", "contributed", "relationships_created", """
         UNWIND $contributed AS row
         MATCH (p:Contributor {contributor_id: row.contributor_id}), (c:Component {component_key: row.key})
-        CREATE (p)-[:CONTRIBUTED_TO {commit_count: row.commit_count, lines_changed: row.lines_changed,
+        CREATE (p)-[:CONTRIBUTED_TO {score: row.score, commit_count: row.commit_count, lines_changed: row.lines_changed,
                                      review_count: row.review_count, last_active: row.last_active}]->(c)"""),
     ("EXPERT_IN", "experts", "relationships_created", """
         UNWIND $experts AS row
@@ -384,6 +445,44 @@ def write_repo(tx, data: RepoData, rows: GraphRows) -> dict[str, int]:
             params[rows_name] = getattr(rows, rows_name)
         done[name] = getattr(tx.run(query, params).consume().counters, counter)
     return done
+
+
+def person_rows(totals: Iterable[PersonTotals]) -> dict[str, list[dict]]:
+    """Rows for write_people(): people with a GitHub account, and git authors without one."""
+    users, authors = [], []
+    for t in totals:
+        row = {"contributor_id": t.person.contributor_id, "name": t.person.display_name, "is_bot": t.person.is_bot,
+               "commit_count": t.commits, "pr_count": t.pull_requests, "review_count": t.reviews,
+               "first_active": as_utc(t.first_active), "last_active": as_utc(t.last_active)}
+        if t.person.contributor_id.startswith("github:"):
+            users.append(row | {"user_id": int(t.person.contributor_id.split(":", 1)[1]), "login": t.person.github_login})
+        else:
+            authors.append(row)
+    return {"users": users, "authors": authors}
+
+
+# After every repository is written. Users are merged, so someone who only reviewed or opened pull
+# requests still gets a profile; Author nodes exist only through their commits, so they are matched.
+PEOPLE_WRITES = [
+    ("users", """
+        UNWIND $users AS row
+        MERGE (u:User {pg_id: row.user_id})
+          ON CREATE SET u.login = row.login, u.name = row.name
+        SET u:Contributor, u.contributor_id = row.contributor_id, u.is_bot = row.is_bot,
+            u.commit_count = row.commit_count, u.pr_count = row.pr_count, u.review_count = row.review_count,
+            u.first_active = row.first_active, u.last_active = row.last_active"""),
+    ("authors", """
+        UNWIND $authors AS row
+        MATCH (a:Author {contributor_id: row.contributor_id})
+        SET a.commit_count = row.commit_count, a.pr_count = row.pr_count, a.review_count = row.review_count,
+            a.first_active = row.first_active, a.last_active = row.last_active"""),
+]
+
+
+def write_people(tx, rows: dict[str, list[dict]]) -> None:
+    """Store each person's totals on their node. `tx` is one Neo4j write transaction."""
+    for rows_name, query in PEOPLE_WRITES:
+        tx.run(query, {rows_name: rows[rows_name]}).consume()
 
 
 def describe_rows(rows: GraphRows) -> str:
@@ -475,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{repo['full_name']}: no commits with file changes yet")
                 continue
             scored.append((data, score(data.work, data.reviews, data.newest)))
+        people = person_rows(load_person_totals(conn)) if not args.report else {}
 
     if args.report:
         for data, results in scored:
@@ -483,6 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         for data, results in scored:
             print(f"{data.repo}: would write {describe_rows(graph_rows(data, results))}")
+        print(f"and totals (commits, pull requests, reviews) for {plural(len(people['users']) + len(people['authors']), 'person', 'people')}")
         return 0
 
     from neo4j import GraphDatabase
@@ -500,6 +601,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(e, file=sys.stderr)
                     return 1
             print(f"{data.repo}: wrote {describe_write(rows, done)}")
+        with driver.session() as session:
+            session.execute_write(write_people, people)
+        print(f"Totals (commits, pull requests, reviews) for {plural(len(people['users']) + len(people['authors']), 'person', 'people')}")
     return 0
 
 

@@ -24,7 +24,7 @@ from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME
 from retrieval.backend import get_graph_driver
 from retrieval.components import component_keys
-from retrieval.models import CommitHit
+from retrieval.models import CommitHit, CommitRef
 from retrieval.people import contributor_for
 
 log = logging.getLogger(__name__)
@@ -66,26 +66,38 @@ def _to_datetime(value: Any) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def to_commit_hit(row: dict[str, Any]) -> CommitHit | None:
-    """One search result row -> CommitHit. Returns None for a row too incomplete to show."""
+def _commit_fields(row: dict[str, Any]) -> dict[str, Any] | None:
     committed_at = _to_datetime(row.get("committed_at"))
     if not row.get("sha") or committed_at is None:
         return None
     repo = row["repo"]
     paths = sorted(p.replace("\\", "/") for p in (row.get("paths") or []))
-    return CommitHit(
-        sha=row["sha"],
-        repo=repo,
-        message=row.get("message") or "",
-        summary=row.get("summary") or None,
-        committed_at=committed_at,
-        author=contributor_for(row),
-        additions=max(int(row.get("additions") or 0), 0),
-        deletions=max(int(row.get("deletions") or 0), 0),
-        file_keys=[f"{repo}:{p}" for p in paths],
-        component_keys=component_keys(repo, paths),
-        similarity=min(max(float(row["score"]), 0.0), 1.0),  # guard against 1.0000001
-    )
+    return {
+        "sha": row["sha"],
+        "repo": repo,
+        "message": row.get("message") or "",
+        "summary": row.get("summary") or None,
+        "committed_at": committed_at,
+        "author": contributor_for(row),
+        "additions": max(int(row.get("additions") or 0), 0),
+        "deletions": max(int(row.get("deletions") or 0), 0),
+        "file_keys": [f"{repo}:{p}" for p in paths],
+        "component_keys": component_keys(repo, paths),
+    }
+
+
+def to_commit_ref(row: dict[str, Any]) -> CommitRef | None:
+    """One commit row (the columns SEARCH_COMMITS returns, without score) -> CommitRef, or None if incomplete."""
+    fields = _commit_fields(row)
+    return CommitRef(**fields) if fields else None
+
+
+def to_commit_hit(row: dict[str, Any]) -> CommitHit | None:
+    """One search result row -> CommitHit. Returns None for a row too incomplete to show."""
+    fields = _commit_fields(row)
+    if fields is None:
+        return None
+    return CommitHit(**fields, similarity=min(max(float(row["score"]), 0.0), 1.0))  # guard against 1.0000001
 
 
 def _split_component(component: str | None, repo: str | None) -> tuple[str | None, str | None]:

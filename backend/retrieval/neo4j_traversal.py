@@ -3,10 +3,12 @@
 Reads what ingestion/expertise.py writes:
   (:Component {component_key, name, repo, is_test})
   (:Contributor)-[:EXPERT_IN {score, commit_count, lines_changed, review_count, last_active}]->(:Component)
-  (:Contributor)-[:CONTRIBUTED_TO {commit_count, lines_changed, review_count, last_active}]->(:Component)
+  (:Contributor)-[:CONTRIBUTED_TO {score, commit_count, lines_changed, review_count, last_active}]->(:Component)
+  Contributor {commit_count, pr_count, review_count, first_active, last_active}: each person's totals
 Contributor nodes are User nodes (people with a GitHub account: name, login) and Author nodes
-(git authors without one: name), both with the contributor_id the search uses. Every query
-is read-only and takes its values as parameters.
+(git authors without one: name), both with the contributor_id the search uses. Profiles also
+follow (:Contributor)-[:AUTHORED]->(:Commit). Every query is read-only and takes its values
+as parameters.
 """
 
 import logging
@@ -17,7 +19,13 @@ from neo4j import READ_ACCESS, Driver
 
 from retrieval.backend import get_graph_driver
 from retrieval.components import match_component
-from retrieval.models import ContributorRef, ContributorRow, ExpertRow
+from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
+from retrieval.neo4j_search import to_commit_ref
+from retrieval.people import match_rank
+
+TOP_COMPONENTS_IN_PROFILE = 5
+RECENT_COMMITS_IN_PROFILE = 5
+OTHER_MATCHES_LISTED = 5
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +53,41 @@ CONTRIBUTORS = f"""
 MATCH (p:Contributor)-[e:CONTRIBUTED_TO]->(:Component {{component_key: $key}})
 RETURN {_PERSON}, {_ACTIVITY}
 ORDER BY commit_count + review_count DESC, lines_changed DESC, contributor_id
+"""
+
+
+# People whose name, login or git author name contains the query; match_rank() then orders them.
+PEOPLE_NAMED = f"""
+MATCH (p:Contributor)
+OPTIONAL MATCH (p)-[:AUTHORED]->(c:Commit)
+WITH p, [name IN collect(DISTINCT c.author_name) WHERE name IS NOT NULL] AS aliases, count(c) AS authored
+WHERE toLower(coalesce(p.name, '')) CONTAINS $q OR toLower(coalesce(p.login, '')) CONTAINS $q
+   OR toLower(p.contributor_id) = $q OR any(alias IN aliases WHERE toLower(alias) CONTAINS $q)
+RETURN {_PERSON}, aliases, coalesce(p.commit_count, authored) AS commit_count,
+       coalesce(p.pr_count, 0) AS pr_count, coalesce(p.review_count, 0) AS review_count,
+       p.first_active AS first_active, p.last_active AS last_active
+"""
+
+PERSON_COMPONENTS = f"""
+MATCH (p:Contributor {{contributor_id: $id}})-[e:CONTRIBUTED_TO]->(c:Component)
+RETURN c.component_key AS key, {_PERSON}, coalesce(e.score, 0.0) AS score, {_ACTIVITY}
+ORDER BY score DESC, key
+LIMIT $limit
+"""
+
+# The same columns as the topic search returns, so to_commit_ref() reads them; merge commits skipped.
+RECENT_COMMITS = """
+MATCH (:Contributor {contributor_id: $id})-[:AUTHORED]->(c:Commit)-[:IN]->(r:Repository)
+WHERE COUNT { (c)-[:PARENT]->() } <= 1
+WITH c, r ORDER BY c.committed_at DESC LIMIT $limit
+OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
+OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
+WITH c, r, u, collect(f.path) AS paths
+RETURN c.sha AS sha, r.full_name AS repo, c.message AS message, c.llm_summary AS summary,
+       c.committed_at AS committed_at, c.additions AS additions, c.deletions AS deletions,
+       c.author_name AS author_name, c.author_email AS author_email,
+       u.pg_id AS user_id, u.login AS login, u.name AS user_name, u.type AS user_type, paths
+ORDER BY committed_at DESC
 """
 
 
@@ -118,3 +161,43 @@ def get_component_contributors(component: str, *, driver: Driver | None = None) 
     if key is None:
         return []
     return [ContributorRow(**_activity(row, key)) for row in _read(driver, CONTRIBUTORS, key=key)]
+
+
+def get_contributor_activity(name: str, *, driver: Driver | None = None) -> ContributorProfile | None:
+    """One person's profile: totals, top components and recent commits. None if nobody matches.
+
+    The name can be their GitHub name, login, or a git author name on their commits. When it
+    fits more than one person, the best match is profiled and the rest are in other_matches.
+    """
+    query = (name or "").strip().lstrip("@").lower()
+    if not query:
+        return None
+    candidates = [(rank, row) for row in _read(driver, PEOPLE_NAMED, q=query)
+                  if (rank := match_rank(query, [row.get("name"), *row["aliases"]], row.get("login"),
+                                         row["contributor_id"])) is not None]
+    if not candidates:
+        log.info('   no one matches "%s"', name)
+        return None
+    # Best match first; among equally good ones, the most active person.
+    candidates.sort(key=lambda pair: (pair[0], -(pair[1]["commit_count"] + pair[1]["pr_count"] + pair[1]["review_count"]),
+                                      pair[1]["contributor_id"]))
+    best = candidates[0][1]
+    others = [_person(row) for _, row in candidates[1:OTHER_MATCHES_LISTED + 1]]
+    person = _person(best)
+    log.info('   "%s" is %s%s', name, person.display_name, f" ({person.github_login})" if person.github_login else "")
+    if others:
+        log.info("   also matched: %s", ", ".join(o.display_name for o in others))
+
+    components = _read(driver, PERSON_COMPONENTS, id=person.contributor_id, limit=TOP_COMPONENTS_IN_PROFILE)
+    commits = _read(driver, RECENT_COMMITS, id=person.contributor_id, limit=RECENT_COMMITS_IN_PROFILE)
+    return ContributorProfile(
+        contributor=person,
+        first_active=_to_datetime(best.get("first_active")),
+        last_active=_to_datetime(best.get("last_active")),
+        commit_count=int(best["commit_count"]),
+        pr_count=int(best["pr_count"]),
+        review_count=int(best["review_count"]),
+        top_components=[ExpertRow(**_activity(row, row["key"]), score=float(row["score"])) for row in components],
+        recent_commits=[ref for ref in map(to_commit_ref, commits) if ref is not None],
+        other_matches=others,
+    )

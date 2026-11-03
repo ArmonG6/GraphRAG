@@ -187,7 +187,9 @@ def test_graph_rows():
     assert [(u["user_id"], u["contributor_id"], u["login"]) for u in rows.users] == [(1, "github:1", "ada"), (2, "github:2", "sam")]
     assert rows.authors == [{"contributor_id": "email:kim@example.com", "name": "Kim", "is_bot": False}]
     assert rows.authored == [{"contributor_id": "email:kim@example.com", "commit_id": 9}]
-    assert len(rows.contributed) == 3  # everyone with any activity
+    assert len(rows.contributed) == 3  # everyone with any activity, with their share
+    assert {(c["contributor_id"], c["score"]) for c in rows.contributed} == {
+        ("github:1", 1.0), ("github:2", 1.0), ("email:kim@example.com", 1.0)}
     assert [(e["contributor_id"], e["key"], e["score"], e["commit_count"], e["last_active"]) for e in rows.experts] == [
         ("github:1", CHECKER, 1.0, 2, NEWEST)]  # Sam and Kim have one commit each
 
@@ -242,6 +244,53 @@ def test_write_repo_stops_before_writing_when_the_repository_is_not_in_neo4j():
     assert len(tx.calls) == 1
 
 
+# --- Each person's totals ---------------------------------------------------------------
+
+def person_row(at_days_ago, **who):
+    return {"user_id": None, "login": None, "user_name": None, "user_type": None, "author_name": None,
+            "author_email": None, "at": NEWEST - timedelta(days=at_days_ago)} | who
+
+
+ADA_ROW = {"user_id": 1, "login": "ada", "user_name": "Ada Park", "user_type": "User"}
+SAM_ROW = {"user_id": 2, "login": "sam", "user_name": None, "user_type": "User"}
+
+
+def test_person_totals_add_up_commits_pull_requests_and_reviews():
+    totals = ex.person_totals(
+        commits=[person_row(10, **ADA_ROW), person_row(400, **ADA_ROW),
+                 person_row(5, author_name="Kim", author_email="Kim@Example.com")],
+        pull_requests=[person_row(20, **ADA_ROW)],
+        reviews=[person_row(1, **SAM_ROW), person_row(3, **SAM_ROW)])
+    by_id = {t.person.contributor_id: t for t in totals}
+    ada, sam, kim = by_id["github:1"], by_id["github:2"], by_id["email:kim@example.com"]
+    assert (ada.commits, ada.pull_requests, ada.reviews) == (2, 1, 0)
+    assert (ada.first_active, ada.last_active) == (NEWEST - timedelta(days=400), NEWEST - timedelta(days=10))
+    assert (sam.commits, sam.pull_requests, sam.reviews, sam.person.display_name) == (0, 0, 2, "sam")
+    assert (kim.commits, kim.person.display_name) == (1, "Kim")
+
+
+def test_person_rows_split_github_users_from_authors_and_send_dates_in_utc():
+    new_york = ZoneInfo("America/New_York")
+    totals = ex.person_totals([person_row(0, **ADA_ROW) | {"at": NEWEST.astimezone(new_york)},
+                               person_row(0, author_name="Kim", author_email="kim@example.com")], [], [])
+    rows = ex.person_rows(totals)
+    [user], [author] = rows["users"], rows["authors"]
+    assert (user["user_id"], user["login"], user["commit_count"], user["pr_count"]) == (1, "ada", 1, 0)
+    assert user["last_active"] == NEWEST and user["last_active"].tzinfo is timezone.utc
+    assert author["contributor_id"] == "email:kim@example.com" and "user_id" not in author
+
+
+def test_write_people_merges_users_and_only_updates_existing_authors():
+    tx = FakeTx()
+    rows = {"users": [{"user_id": 1}], "authors": [{"contributor_id": "email:kim@example.com"}]}
+    ex.write_people(tx, rows)
+    (users_query, users_params), (authors_query, authors_params) = tx.calls
+    assert users_query.startswith("UNWIND $users AS row MERGE (u:User {pg_id: row.user_id})")
+    assert "SET u:Contributor" in users_query and users_params == {"users": rows["users"]}
+    assert authors_query.startswith("UNWIND $authors AS row MATCH (a:Author")  # Authors exist through their commits
+    assert authors_params == {"authors": rows["authors"]}
+
+
 # --- Against Postgres ------------------------------------------------------------------
 
 SCHEMA = Path(__file__).resolve().parents[1] / "ingestion" / "schema.sql"
@@ -282,6 +331,7 @@ def test_loading_from_a_throwaway_postgres_database():
                 (4, 101, 11, 'APPROVED', '2026-02-26')""")
 
             data = ex.load(conn, 1, "acme/shop")
+            totals = {t.person.contributor_id: t for t in ex.load_person_totals(conn)}
 
         assert data.commits == 3 and data.newest == datetime(2026, 3, 1, tzinfo=data.newest.tzinfo)
         # the merge commit is skipped: its change is Ada's commit again
@@ -292,6 +342,11 @@ def test_loading_from_a_throwaway_postgres_database():
         assert [(r.person.contributor_id, r.components, r.at.date().isoformat()) for r in data.reviews] == [
             ("github:10", frozenset({ROOT_KEY}), "2026-02-22")]
         assert data.reviews_skipped == 1
+        # Totals: the merge commit isn't counted; Ada reviewed one pull request (in two rounds); Sam's
+        # reply on his own pull request isn't a review, his review of Ada's #101 is
+        ada, sam = totals["github:10"], totals["github:11"]
+        assert (ada.commits, ada.pull_requests, ada.reviews) == (1, 1, 1)
+        assert (sam.commits, sam.pull_requests, sam.reviews) == (1, 1, 1)
     finally:
         with psycopg.connect(base + "/postgres", autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {scratch}")

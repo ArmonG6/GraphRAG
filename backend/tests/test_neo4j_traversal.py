@@ -7,6 +7,7 @@ from neo4j.time import DateTime as Neo4jDateTime
 
 from retrieval import neo4j_traversal as nt
 from retrieval.components import ROOT, match_component
+from retrieval.people import match_rank
 
 REPO = "presmihaylov/todocheck"
 NAMES = [ROOT, ".github", "checker", "ci-scripts", "config", "issuetracker", "matchers", "testing"]
@@ -56,9 +57,10 @@ class FakeRecord:
 class FakeDriver:
     """Answers each query from canned rows, picked by what the query reads."""
 
-    def __init__(self, experts=(), contributors=()):
+    def __init__(self, experts=(), contributors=(), people=(), person_components=(), commits=()):
         self.components = [{"key": f"{REPO}:{name}", "name": name} for name in NAMES]
         self.experts, self.contributors = list(experts), list(contributors)
+        self.people, self.person_components, self.commits = list(people), list(person_components), list(commits)
         self.calls, self.access_modes = [], []
 
     def session(self, **kwargs):
@@ -79,8 +81,18 @@ class FakeDriver:
 
     def run(self, query, **params):  # the transaction
         self.calls.append((query, params))
-        rows = (self.experts if "EXPERT_IN" in query else self.contributors if "CONTRIBUTED_TO" in query
-                else self.components)
+        if "aliases" in query:
+            rows = self.people
+        elif "llm_summary" in query:
+            rows = self.commits
+        elif "EXPERT_IN" in query:
+            rows = self.experts
+        elif "contributor_id: $id" in query:
+            rows = self.person_components
+        elif "CONTRIBUTED_TO" in query:
+            rows = self.contributors
+        else:
+            rows = self.components
         return [FakeRecord(row) for row in rows]
 
 
@@ -133,6 +145,83 @@ def test_an_unknown_component_finds_nobody_without_asking_for_experts():
     assert not any("EXPERT_IN" in query or "CONTRIBUTED_TO" in query for query, _ in driver.calls)
 
 
+# --- People -------------------------------------------------------------------------------
+
+PRES = {"name": "Pres Mihaylov", "login": "presmihaylov", "contributor_id": "github:7642330",
+        "aliases": ["Preslav Mihaylov", "preslavmihaylov"]}
+
+
+@pytest.mark.parametrize("query, rank", [
+    ("presmihaylov", 0), ("Pres Mihaylov", 0), ("Preslav Mihaylov", 0), ("@presmihaylov", 0), ("github:7642330", 0),
+    ("Preslav", 1), ("mihaylov", 1), ("PRESLAV", 1),
+    ("presm", 2), ("slav", 2),
+    ("Gavin", None), ("", None),
+])
+def test_match_rank_uses_github_names_logins_and_git_author_names(query, rank):
+    assert match_rank(query, [PRES["name"], *PRES["aliases"]], PRES["login"], PRES["contributor_id"]) == rank
+
+
+def test_a_hyphenated_login_is_matched_word_by_word():
+    assert match_rank("ben", ["Jasper Ben Orschulko"], "Jasper-Ben", "github:1") == 1
+    assert match_rank("ben", ["Benjamin Sparks"], "bengsparks", "github:2") == 2
+
+
+def a_person(contributor_id, name, login, aliases, **totals):
+    return {"contributor_id": contributor_id, "name": name, "login": login, "is_bot": False, "aliases": aliases,
+            "commit_count": 1, "pr_count": 0, "review_count": 0,
+            "first_active": Neo4jDateTime.from_native(datetime(2020, 7, 18, tzinfo=timezone.utc)),
+            "last_active": Neo4jDateTime.from_native(WHEN)} | totals
+
+
+PEOPLE = [
+    a_person("github:7642330", "Pres Mihaylov", "presmihaylov", ["Preslav Mihaylov", "preslavmihaylov"],
+             commit_count=135, pr_count=60, review_count=52),
+    a_person("email:pmihaylov@bottlepay.com", "pmihaylov_bp", None, ["pmihaylov_bp"]),
+]
+A_COMMIT = {"sha": "b2701e29396f0bd38dc48cd5b5009d42d9597617", "repo": REPO,
+            "message": "implement apitoken authentication method for JIRA issue tracker (#174)",
+            "summary": "Adds API token authentication for Jira.", "committed_at": Neo4jDateTime.from_native(WHEN),
+            "additions": 130, "deletions": 39, "author_name": "Preslav Mihaylov", "author_email": "x@example.com",
+            "user_id": 7642330, "login": "presmihaylov", "user_name": "Pres Mihaylov", "user_type": "User",
+            "paths": ["README.md", "issuetracker/internal/jira/jira.go"]}
+
+
+def profile_driver():
+    return FakeDriver(people=PEOPLE, commits=[A_COMMIT], person_components=[
+        {"key": f"{REPO}:checker"} | person("github:7642330", "Pres Mihaylov", "presmihaylov", score=0.59)])
+
+
+def test_a_profile_is_found_through_a_git_author_name():
+    driver = profile_driver()
+    profile = nt.get_contributor_activity("Preslav", driver=driver)
+
+    assert (profile.contributor.contributor_id, profile.contributor.display_name) == ("github:7642330", "Pres Mihaylov")
+    assert (profile.commit_count, profile.pr_count, profile.review_count) == (135, 60, 52)
+    assert profile.last_active == WHEN and profile.first_active.year == 2020
+    [top] = profile.top_components
+    assert (top.component_key, top.score, top.commit_count) == (f"{REPO}:checker", 0.59, 9)
+    [recent] = profile.recent_commits
+    assert recent.sha.startswith("b2701e2") and recent.summary == "Adds API token authentication for Jira."
+    assert recent.component_keys == [f"{REPO}:{ROOT}", f"{REPO}:issuetracker"]
+    assert profile.other_matches == []  # "Preslav" isn't in pmihaylov_bp
+    assert driver.calls[0][1] == {"q": "preslav"}
+    assert all(params.get("id") == "github:7642330" for _, params in driver.calls[1:])
+    assert all(mode == READ_ACCESS for mode in driver.access_modes)
+
+
+def test_an_ambiguous_name_profiles_the_best_match_and_lists_the_others():
+    profile = nt.get_contributor_activity("Mihaylov", driver=profile_driver())
+    assert profile.contributor.github_login == "presmihaylov"  # a whole word of his name beats part of a login
+    assert [p.display_name for p in profile.other_matches] == ["pmihaylov_bp"]
+
+
+def test_nobody_matches():
+    driver = profile_driver()
+    assert nt.get_contributor_activity("Gavin", driver=driver) is None
+    assert nt.get_contributor_activity("  ", driver=driver) is None
+    assert len(driver.calls) == 1  # no profile queries for nobody, and none at all for an empty name
+
+
 # --- Optional: the real todocheck graph ----------------------------------------------------
 
 @pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1",
@@ -147,3 +236,14 @@ def test_live_experts_and_contributors_of_checker(local_env):
     contributors = nt.get_component_contributors("checker", driver=driver)
     assert len(contributors) > len(experts)  # people with one commit there count as contributors only
     assert nt.resolve_component_key("issue tracker", driver=driver) == f"{REPO}:issuetracker"
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1",
+                    reason="needs Neo4j with todocheck data and expertise scores; set RUN_NEO4J_TESTS=1")
+def test_live_profile_found_through_a_git_author_name(local_env):
+    from retrieval.backend import get_graph_driver
+
+    profile = nt.get_contributor_activity("Preslav", driver=get_graph_driver())
+    assert profile.contributor.github_login == "presmihaylov"
+    assert profile.commit_count > 100 and profile.review_count > 0 and profile.pr_count > 0
+    assert profile.top_components and profile.recent_commits

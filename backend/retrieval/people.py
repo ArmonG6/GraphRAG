@@ -5,6 +5,8 @@ contributor_id is "github:<GitHub user id>" when the commit is linked to a GitHu
 Contributor nodes the expertise job writes, so a person found either way is the same citation.
 """
 
+import re
+from collections.abc import Iterable
 from typing import Any
 
 from retrieval.models import ContributorRef
@@ -32,3 +34,31 @@ def contributor_for(row: dict[str, Any]) -> ContributorRef:
         github_login=None,
         is_bot=name.endswith("[bot]"),
     )
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def match_rank(query: str, names: Iterable[str | None], login: str | None, contributor_id: str) -> int | None:
+    """How well `query` names this person, or None if it doesn't.
+
+    `names` is every name they are known by: their GitHub name and the git author names on their
+    commits, so "Preslav" finds the account named "Pres Mihaylov" through its commits.
+      0  exactly one of their names, their login or their contributor_id
+      1  whole words of one of their names ("preslav" in "Preslav Mihaylov", "ben" in "Jasper-Ben")
+      2  part of a name or the login ("mihaylov" in "pmihaylov_bp")
+    """
+    q = query.strip().lstrip("@").lower()
+    if not q:
+        return None
+    names = [name.lower() for name in names if name]
+    login = (login or "").lower()
+    if q in names or q == login or q == contributor_id.lower():
+        return 0
+    q_words = set(_words(q))
+    if q_words and any(q_words <= set(_words(name)) for name in [*names, login]):
+        return 1
+    if any(q in name for name in names) or q in login:
+        return 2
+    return None
