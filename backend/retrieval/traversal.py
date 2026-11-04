@@ -116,8 +116,9 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
         The ContributorProfile, or None if nobody matches.
 
     On Neo4j the name is also matched against the git author names on a person's commits,
-    so "Preslav" finds the account named "Pres Mihaylov". Top components are the person's
-    components by their share of the work (CONTRIBUTED_TO.score), experts or not.
+    so "Preslav" finds the account named "Pres Mihaylov" (those names are in other_names).
+    top_components are the components they are the expert on; other_components the others
+    they worked on. Both come most active first, with the repository root and test folders last.
     """
     if use_neo4j():
         return neo4j_traversal.get_contributor_activity(name)

@@ -555,6 +555,8 @@ def _build_path(
                   score=row.score, commit_count=row.commit_count, review_count=row.review_count)
 
     for row in shown.get("contributors", []):
+        if (row.contributor.contributor_id, row.component_key, "EXPERT_IN") in path.edges:
+            continue  # the expert link already says it; a second line on top of it would only clutter the graph
         path.edge(("contributor", row.contributor.contributor_id), "CONTRIBUTED_TO", ("component", row.component_key),
                   commit_count=row.commit_count, review_count=row.review_count)
 
