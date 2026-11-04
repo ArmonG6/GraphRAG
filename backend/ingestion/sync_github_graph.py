@@ -6,7 +6,7 @@ Postgres is the source of truth; Neo4j is a rebuildable graph projection. Every 
 MERGE keyed on `pg_id`, so you can re-run it any time (e.g. after the LLM job fills llm_data).
 
 Graph model (matches the header of schema.sql)
-  Nodes           (:User) (:Repository) (:Commit) (:File)           key: pg_id = table id
+  Nodes           (:User) (:Repository) (:Commit) (:File) (:PullRequest)   key: pg_id = table id
   Relationships   (:User)-[:OWNS]->(:Repository)
                   (:User)-[:CONTRIBUTES_TO {contributions}]->(:Repository)
                   (:User)-[:AUTHORED]->(:Commit)
@@ -14,10 +14,19 @@ Graph model (matches the header of schema.sql)
                   (:Commit)-[:PARENT {position}]->(:Commit)         matched on (repository_id, sha)
                   (:Commit)-[:MODIFIES {status, additions, deletions, previous_filename}]->(:File)
                   (:File)-[:IN]->(:Repository)
+                  (:User)-[:OPENED]->(:PullRequest)
+                  (:PullRequest)-[:IN]->(:Repository)
+                  (:PullRequest)-[:INCLUDES]->(:Commit)             matched on (repository_id, sha)
+                  (:PullRequest)-[:MERGED_AS]->(:Commit)            merge_commit_sha, same repository
+                  (:User)-[:REVIEWED {state, body, commit_sha, submitted_at, html_url}]->(:PullRequest)
+                  (:User)-[:COMMENTED_ON {kind, path, body, review_id, created_at, html_url}]->(:PullRequest)
+
+REVIEWED and COMMENTED_ON are keyed on a relationship pg_id (review id / comment row id), because
+one user can review or comment on the same PR many times and those must stay separate edges.
 
 Not copied to Neo4j: commit_files.patch (large; it stays in Postgres for the LLM).
-llm_data: if it holds a JSON object it is flattened to llm_summary, llm_task, llm_category, ...
-          otherwise the raw text is stored as llm_data. Commits with no llm_data get no llm_* props.
+llm_data (commits and pull_requests): if it holds a JSON object it is flattened to llm_summary, llm_task, llm_category, ...
+          otherwise the raw text is stored as llm_data. Rows with no llm_data get no llm_* props.
 
 Setup
   pip install "psycopg[binary]" neo4j python-dotenv
@@ -29,6 +38,7 @@ Usage
   python sync_github_graph.py --dry-run          # counts + Aura Free limit check, no changes
   python sync_github_graph.py                    # full sync
   python sync_github_graph.py --only commits     # refresh just commit nodes (e.g. new llm_data)
+  python sync_github_graph.py --only pull_requests,pr_reviewed,pr_commented   # just PR data
   python sync_github_graph.py --wipe             # delete ALL Neo4j data, then full sync
 """
 
@@ -66,6 +76,7 @@ NODE_STEPS = {
     "repositories": ("Repository", "SELECT * FROM repositories"),
     "commits": ("Commit", "SELECT * FROM commits"),
     "files": ("File", "SELECT * FROM files"),
+    "pull_requests": ("PullRequest", "SELECT * FROM pull_requests"),
 }
 
 # name -> (from_label, rel_type, to_label, SELECT). SELECT must return from_id and to_id;
@@ -106,7 +117,49 @@ REL_STEPS = {
         "File", "IN", "Repository",
         "SELECT id AS from_id, repository_id AS to_id FROM files",
     ),
+    "pr_opened": (
+        "User", "OPENED", "PullRequest",
+        "SELECT author_id AS from_id, id AS to_id FROM pull_requests WHERE author_id IS NOT NULL",
+    ),
+    "pr_in": (
+        "PullRequest", "IN", "Repository",
+        "SELECT id AS from_id, repository_id AS to_id FROM pull_requests",
+    ),
+    "pr_includes": (
+        "PullRequest", "INCLUDES", "Commit",
+        # pull_request_commits.sha is not a foreign key: match within the PR's repository.
+        # Commits that were never ingested (force-pushed, outside the date range, squash/rebase
+        # merges) simply produce no row.
+        "SELECT prc.pull_request_id AS from_id, c.id AS to_id "
+        "FROM pull_request_commits prc "
+        "JOIN pull_requests pr ON pr.id = prc.pull_request_id "
+        "JOIN commits c ON c.repository_id = pr.repository_id AND c.sha = prc.sha",
+    ),
+    "pr_merged_as": (
+        "PullRequest", "MERGED_AS", "Commit",
+        "SELECT pr.id AS from_id, c.id AS to_id "
+        "FROM pull_requests pr "
+        "JOIN commits c ON c.repository_id = pr.repository_id AND c.sha = pr.merge_commit_sha "
+        "WHERE pr.merge_commit_sha IS NOT NULL",
+    ),
+    "pr_reviewed": (
+        "User", "REVIEWED", "PullRequest",
+        "SELECT id AS pg_id, reviewer_id AS from_id, pull_request_id AS to_id, "
+        "state, body, commit_sha, submitted_at, html_url "
+        "FROM pull_request_reviews WHERE reviewer_id IS NOT NULL",
+    ),
+    "pr_commented": (
+        "User", "COMMENTED_ON", "PullRequest",
+        "SELECT id AS pg_id, author_id AS from_id, pull_request_id AS to_id, "
+        "kind, path, body, review_id, created_at, html_url "
+        "FROM pull_request_comments WHERE author_id IS NOT NULL",
+    ),
 }
+
+# Relationships that can repeat between the same two nodes (many reviews / comments by one user
+# on one PR) are MERGEd on a relationship `pg_id` instead of on the endpoints alone. Their SELECT
+# must return a `pg_id` column.
+KEYED_RELS = {"pr_reviewed", "pr_commented"}
 
 # Extra indexes for retrieval (pg_id uniqueness constraints are created automatically).
 INDEXES = [
@@ -114,16 +167,26 @@ INDEXES = [
     ("Repository", "full_name"),
     ("Commit", "sha"),
     ("File", "path"),
+    ("PullRequest", "number"),
 ]
 
 # Used only for --dry-run estimates: (description, count SQL)
 COUNTS = {
     "nodes": "SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM repositories) "
-             "+ (SELECT count(*) FROM commits) + (SELECT count(*) FROM files)",
+             "+ (SELECT count(*) FROM commits) + (SELECT count(*) FROM files) "
+             "+ (SELECT count(*) FROM pull_requests)",
     "rels": "SELECT (SELECT count(*) FROM repositories) + (SELECT count(*) FROM repository_contributors) "
             "+ (SELECT count(*) FROM commits WHERE author_id IS NOT NULL) + (SELECT count(*) FROM commits) "
             "+ (SELECT count(*) FROM commit_parents) + (SELECT count(*) FROM commit_files) "
-            "+ (SELECT count(*) FROM files)",
+            "+ (SELECT count(*) FROM files) "
+            # pull requests: IN + OPENED + INCLUDES + MERGED_AS + REVIEWED + COMMENTED_ON
+            # (INCLUDES is an upper bound: commits not in the database are skipped)
+            "+ (SELECT count(*) FROM pull_requests) "
+            "+ (SELECT count(*) FROM pull_requests WHERE author_id IS NOT NULL) "
+            "+ (SELECT count(*) FROM pull_request_commits) "
+            "+ (SELECT count(*) FROM pull_requests WHERE merge_commit_sha IS NOT NULL) "
+            "+ (SELECT count(*) FROM pull_request_reviews WHERE reviewer_id IS NOT NULL) "
+            "+ (SELECT count(*) FROM pull_request_comments WHERE author_id IS NOT NULL)",
 }
 
 STEP_ORDER = list(NODE_STEPS) + list(REL_STEPS)
@@ -229,22 +292,33 @@ def sync_nodes(conn, session, name: str, batch: int):
 
 def sync_rels(conn, session, name: str, batch: int):
     from_label, rel, to_label, query = REL_STEPS[name]
+    keyed = name in KEYED_RELS
+    # Keyed rels carry their own pg_id so several parallel edges between the same two nodes
+    # (e.g. multiple reviews by one user on one PR) stay distinct.
+    merge_pattern = (
+        f"MERGE (a)-[r:{q(rel)} {{pg_id: row.pg_id}}]->(b)" if keyed
+        else f"MERGE (a)-[r:{q(rel)}]->(b)"
+    )
     cypher = (
         f"UNWIND $rows AS row "
         f"MATCH (a:{q(from_label)} {{pg_id: row.from_id}}) "
         f"MATCH (b:{q(to_label)} {{pg_id: row.to_id}}) "
-        f"MERGE (a)-[r:{q(rel)}]->(b) SET r += row.props"
+        f"{merge_pattern} SET r += row.props"
     )
+    skip = ("from_id", "to_id", "pg_id")
     seen = created = 0
     for rows in stream(conn, name, query, batch):
         payload = []
         for r in rows:
-            props = {k: clean(v) for k, v in r.items() if k not in ("from_id", "to_id")}
-            payload.append({
+            props = {k: clean(v) for k, v in r.items() if k not in skip}
+            item = {
                 "from_id": r["from_id"],
                 "to_id": r["to_id"],
                 "props": {k: v for k, v in props.items() if v is not None},
-            })
+            }
+            if keyed:
+                item["pg_id"] = r["pg_id"]
+            payload.append(item)
         summary = run(session, cypher, payload)
         seen += len(payload)
         created += summary.counters.relationships_created
@@ -291,11 +365,23 @@ def main():
                 "JOIN commits p ON p.repository_id = c.repository_id AND p.sha = cp.parent_sha"
             ).fetchone()[0]
             llm_pending = cur.execute("SELECT count(*) FROM commits WHERE llm_data IS NULL").fetchone()[0]
+            pr_commits_total = cur.execute("SELECT count(*) FROM pull_request_commits").fetchone()[0]
+            pr_commits_linked = cur.execute(
+                "SELECT count(*) FROM pull_request_commits prc "
+                "JOIN pull_requests pr ON pr.id = prc.pull_request_id "
+                "JOIN commits c ON c.repository_id = pr.repository_id AND c.sha = prc.sha"
+            ).fetchone()[0]
+            pr_llm_pending = cur.execute(
+                "SELECT count(*) FROM pull_requests WHERE llm_data IS NULL"
+            ).fetchone()[0]
 
         print(f"Postgres schema '{schema}': ~{nodes:,} nodes, ~{rels:,} relationships to create")
         print(f"  commit parents resolvable: {parents_linked:,} of {parents_total:,} "
               f"(the rest point at commits not in the database and are skipped)")
         print(f"  commits still waiting for llm_data: {llm_pending:,}")
+        print(f"  PR commits resolvable: {pr_commits_linked:,} of {pr_commits_total:,} "
+              f"(squash/rebase-merged PRs link through MERGED_AS instead)")
+        print(f"  pull requests still waiting for llm_data: {pr_llm_pending:,}")
         if nodes > AURA_FREE_NODE_LIMIT or rels > AURA_FREE_REL_LIMIT:
             print(f"  WARNING: exceeds AuraDB Free limits "
                   f"({AURA_FREE_NODE_LIMIT:,} nodes / {AURA_FREE_REL_LIMIT:,} relationships).")

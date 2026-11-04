@@ -77,6 +77,13 @@ def test_commit_without_summary_falls_back_to_message():
     assert ctx.render_commit(hit, TagRegistry())[1] == "  message: Add LRU cache for product lookups"
 
 
+def test_commit_title_is_only_the_subject_line():
+    reg = TagRegistry()
+    message = "Add LRU cache (#12)\n\n* test\n* fix lint\n\nCo-authored-by: Sam Lee <sam@example.com>"
+    ctx.render_commit(_hit("Add LRU").model_copy(update={"message": message}), reg)
+    assert reg.citations["Commit1"].title == "Add LRU cache (#12)"
+
+
 def test_files_are_capped_per_commit():
     keys = [f"acme/shop:cache/f{i}.py" for i in range(5)]
     hit = _hit("Add LRU").model_copy(update={"file_keys": keys})
@@ -129,3 +136,24 @@ def test_rendering_is_deterministic():
         reg = TagRegistry()
         return [line for h in search_commits_by_topic("cache") for line in ctx.render_commit(h, reg)]
     assert render() == render()
+
+
+# --- Text sent to the LLM never carries git trailers or email addresses ---------------
+
+def test_llm_safe_drops_trailers_and_hides_emails():
+    text = ("Add docs about auto detection (#64)\n\nSigned-off-by: Mehdy <mehdy@example.com>\n"
+            "Co-Authored-By: Sam Lee <sam@example.com>\nQuestions to first.last@corp.example.org")
+    safe = ctx.llm_safe(text)
+    assert "@" not in safe and "Signed-off-by" not in safe and "Co-Authored-By" not in safe
+    assert "Questions to [email]" in safe and "Add docs about auto detection (#64)" in safe
+
+
+def test_commit_and_pr_lines_are_llm_safe():
+    reg = TagRegistry()
+    hit = _hit("Add LRU").model_copy(update={"summary": None,
+                                             "message": "Fix cache\n\nSigned-off-by: Ada <ada@example.com>"})
+    lines = ctx.render_commit(hit, reg)
+    assert all("@" not in line for line in lines)
+    assert lines[1] == "  message: Fix cache"
+    pr = search_prs_by_topic("cache")[0].model_copy(update={"summary": "Ping ops@example.com for access"})
+    assert all("@" not in line for line in ctx.render_pr(pr, TagRegistry()))

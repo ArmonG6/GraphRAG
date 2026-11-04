@@ -1,11 +1,16 @@
 """Graph traversals for structural questions (who works on what).
 
-STUB: these functions currently answer from `retrieval.stub_data`. Each docstring
-ends with how the real Neo4j version will work; signatures and return models are
-final. Docstrings are written for the LLM that chooses between tools.
+STUB: these functions answer from `retrieval.stub_data`. Each docstring ends with
+how the real Neo4j version will work; signatures and return models are final.
+Docstrings are written for the LLM that chooses between tools.
+
+With RETRIEVAL_BACKEND=neo4j they return no results for now: the team's graph has
+no components, expertise scores or reviews yet (they come with graph enrichment),
+and mixing fake experts into answers about the real repository would be wrong.
 """
 
 from retrieval import stub_data
+from retrieval.backend import use_neo4j
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 
 RECENT_COMMITS_IN_PROFILE = 5
@@ -46,6 +51,8 @@ def get_experts_for_component(component: str, limit: int = 5) -> list[ExpertRow]
     Real version: MATCH (c:Contributor)-[e:EXPERT_IN]->(:Component {component_key: $key})
     WHERE NOT c.is_bot RETURN ... ORDER BY e.score DESC LIMIT $limit.
     """
+    if use_neo4j():
+        return []  # no EXPERT_IN scores in the team's graph yet
     key = resolve_component_key(component)
     if key is None:
         return []
@@ -71,6 +78,8 @@ def get_component_contributors(component: str) -> list[ContributorRow]:
     Real version: aggregate (Contributor)-[:AUTHORED]->(Commit)-[:MODIFIES]->(File)
     -[:BELONGS_TO]->(Component) plus REVIEWED on PRs touching the component.
     """
+    if use_neo4j():
+        return []  # no Component nodes in the team's graph yet
     key = resolve_component_key(component)
     if key is None:
         return []
@@ -108,6 +117,8 @@ def get_contributor_activity(name: str) -> ContributorProfile | None:
     Real version: fuzzy match on Contributor.display_name / github_login (and
     Identity aliases), then aggregate AUTHORED, OPENED, REVIEWED and EXPERT_IN.
     """
+    if use_neo4j():
+        return None  # profiles need components and expertise scores, not in the team's graph yet
     query = name.strip().lstrip("@").lower()
     if not query:
         return None

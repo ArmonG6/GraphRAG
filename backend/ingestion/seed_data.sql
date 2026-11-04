@@ -5,6 +5,21 @@
 
 -- run "psql -h localhost -U postgres -d rag_db -f seed_data.sql"
 
+-- Also seeds pull requests, PR commits, reviews and comments (ids 9200001+ / 9300001+), chosen to
+-- exercise every branch of sync_github_graph.py. Deleting the demo repositories cascades to them.
+--
+-- EXPECTED RESULT of a full `python sync_github_graph.py` into an EMPTY Neo4j (use --wipe):
+--   nodes: 34 total  (5 User, 3 Repository, 12 Commit, 9 File, 5 PullRequest)
+--   relationships created: 97 total
+--     owns 3, contributes 8, authored 11, commit_in 12, parent 10 (of 13 rows; 3 point outside
+--     the data), modifies 15, file_in 9,
+--     pr_opened 4 (PR 9200004 has a NULL author), pr_in 5,
+--     pr_includes 4 (of 8 rows), pr_merged_as 3, pr_reviewed 6 (of 7 rows), pr_commented 7 (of 8 rows)
+--   `--dry-run` prints upper-bound estimates: ~34 nodes, ~104 relationships,
+--     "commit parents resolvable: 10 of 13", "PR commits resolvable: 4 of 8",
+--     "commits still waiting for llm_data: 7", "pull requests still waiting for llm_data: 2"
+--   Running the sync a second time must leave the totals unchanged (0 new relationships).
+
 BEGIN;
 
 DELETE FROM repositories WHERE id BETWEEN 9100001 AND 9100003;   -- cascades to commits, files, etc.
@@ -111,5 +126,70 @@ FROM (VALUES
 ) AS v(sha, repository_id, path, status, additions, deletions, previous_filename, patch)
 JOIN commits c ON c.sha = v.sha AND c.repository_id = v.repository_id
 JOIN files   f ON f.path = v.path AND f.repository_id = v.repository_id;
+
+-- =====================================================================
+-- Pull requests
+--   9200001  payments-api #1  merge-commit merge, has an un-ingested PR commit, 3 reviews by 2 users
+--   9200002  payments-api #2  SQUASH merge: PR commits never landed, only MERGED_AS links; ghost comment
+--   9200003  web-dashboard #1 open draft, no merge commit; one PR commit sha belongs to ANOTHER repo
+--                             (must NOT link: matching is per repository)
+--   9200004  web-dashboard #2 closed unmerged, ghost (NULL) author -> no OPENED edge
+--   9200005  cli-tools #1     merged; llm_data is plain text (not JSON) -> stored as llm_data property
+-- =====================================================================
+INSERT INTO pull_requests (id, repository_id, number, title, body, state, draft, author_id, created_at, closed_at, merged_at, merge_commit_sha, html_url, llm_data) VALUES
+  (9200001, 9100001, 1, 'Add retry logic to payment webhook', 'Retries failed webhook deliveries with backoff.', 'closed', false, 9000001,
+     now() - interval '46 days', now() - interval '36 days', now() - interval '36 days',
+     'e88b9eb4a293437625227c529460d0e00a216e9d', 'https://github.com/acme-org/payments-api/pull/1',
+     '{"summary": "Adds retry logic with backoff to the payment webhook", "task": "payment-reliability", "category": "feature", "priority": "high", "skills": ["fastapi", "stripe-api"]}'),
+  (9200002, 9100001, 2, 'Fix race condition in webhook handler', 'Locks on event id so events are not processed twice.', 'closed', false, 9000003,
+     now() - interval '49 days', now() - interval '48 days', now() - interval '48 days',
+     '1b9645e71bb4d1ce9c48520b78a3d94f3f9a6a62', 'https://github.com/acme-org/payments-api/pull/2',
+     NULL),
+  (9200003, 9100002, 1, 'Add payments table component', 'WIP: table of payments, still needs pagination.', 'open', true, 9000002,
+     now() - interval '30 days', NULL, NULL,
+     NULL, 'https://github.com/acme-org/web-dashboard/pull/1',
+     '{"summary": "Adds the payments table UI and wires it to the API", "task": "dashboard-v1", "category": "feature", "priority": "normal", "skills": ["react", "typescript"]}'),
+  (9200004, 9100002, 2, 'Remove placeholder text', NULL, 'closed', false, NULL,
+     now() - interval '27 days', now() - interval '26 days', NULL,
+     NULL, 'https://github.com/acme-org/web-dashboard/pull/2',
+     NULL),
+  (9200005, 9100003, 1, 'Fix panic on empty directory', 'Return early when there is nothing to rename.', 'closed', false, 9000003,
+     now() - interval '17 days', now() - interval '16 days', now() - interval '16 days',
+     '6b1f53303a732ccc8c6aae6640399827c15250e3', 'https://github.com/alice/cli-tools/pull/1',
+     'Plain-text summary: guards against an empty file list in the renamer.');
+
+-- sha is not a foreign key. 8 rows, only 4 resolve to ingested commits of the PR's own repository.
+INSERT INTO pull_request_commits (pull_request_id, sha) VALUES
+  (9200001, '4197f5d83381787bd4639867c8997940a24a0832'),   -- ingested            -> INCLUDES
+  (9200001, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'),   -- force-pushed away   -> skipped
+  (9200002, 'f00dfeedcafe0123456789abcdef0123456789ab'),   -- squash: never landed -> skipped
+  (9200002, '0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'),   -- squash: never landed -> skipped
+  (9200003, 'ce9ed66d82df7ce028a8623498350e2fb4412132'),   -- ingested            -> INCLUDES
+  (9200003, '7cfd024b513673d9b90b6432f97d06812fec5f2b'),   -- ingested            -> INCLUDES
+  (9200003, 'b78f576611ec06f96af3ca654c22172a5d746c40'),   -- exists, but in payments-api -> skipped
+  (9200005, '6b1f53303a732ccc8c6aae6640399827c15250e3');   -- ingested            -> INCLUDES
+
+-- 7 reviews, 6 with a reviewer. bob reviews PR 9200001 TWICE: both must survive as separate
+-- REVIEWED edges (the sync keys these edges on the review id).
+INSERT INTO pull_request_reviews (id, pull_request_id, reviewer_id, state, body, commit_sha, submitted_at, html_url) VALUES
+  (9300001, 9200001, 9000002, 'CHANGES_REQUESTED', 'Please cap the retries.',            '4197f5d83381787bd4639867c8997940a24a0832', now() - interval '44 days', 'https://github.com/acme-org/payments-api/pull/1#pullrequestreview-9300001'),
+  (9300002, 9200001, 9000002, 'COMMENTED',         'Cap looks good, one nit left.',       '4197f5d83381787bd4639867c8997940a24a0832', now() - interval '43 days', 'https://github.com/acme-org/payments-api/pull/1#pullrequestreview-9300002'),
+  (9300003, 9200001, 9000003, 'APPROVED',          'LGTM.',                               '4197f5d83381787bd4639867c8997940a24a0832', now() - interval '42 days', 'https://github.com/acme-org/payments-api/pull/1#pullrequestreview-9300003'),
+  (9300004, 9200001, NULL,    'APPROVED',          'Approved by a deleted account.',      '4197f5d83381787bd4639867c8997940a24a0832', now() - interval '42 days', NULL),   -- ghost reviewer -> skipped
+  (9300005, 9200002, 9000001, 'APPROVED',          'Nice catch on the lock.',             '1b9645e71bb4d1ce9c48520b78a3d94f3f9a6a62', now() - interval '48 days', 'https://github.com/acme-org/payments-api/pull/2#pullrequestreview-9300005'),
+  (9300006, 9200003, 9000001, 'COMMENTED',         'Add pagination before merging.',      '7cfd024b513673d9b90b6432f97d06812fec5f2b', now() - interval '25 days', 'https://github.com/acme-org/web-dashboard/pull/1#pullrequestreview-9300006'),
+  (9300007, 9200005, 9000001, 'APPROVED',          NULL,                                  '6b1f53303a732ccc8c6aae6640399827c15250e3', now() - interval '16 days', 'https://github.com/alice/cli-tools/pull/1#pullrequestreview-9300007');
+
+-- 8 comments, 7 with an author. alice comments on PR 9200001 twice (two separate COMMENTED_ON edges).
+-- github_id 5001/5002 are deliberately reused across the two kinds: the key is (kind, github_id).
+INSERT INTO pull_request_comments (github_id, kind, pull_request_id, author_id, review_id, path, body, created_at, html_url) VALUES
+  (5001, 'conversation', 9200001, 9000001, NULL,    NULL,                                  'Ready for another look.',            now() - interval '41 days', 'https://github.com/acme-org/payments-api/pull/1#issuecomment-5001'),
+  (5002, 'conversation', 9200001, 9000001, NULL,    NULL,                                  'Merging after CI is green.',         now() - interval '37 days', 'https://github.com/acme-org/payments-api/pull/1#issuecomment-5002'),
+  (5001, 'review',       9200001, 9000002, 9300001, 'app/webhooks.py',                     'This loop has no upper bound.',      now() - interval '44 days', 'https://github.com/acme-org/payments-api/pull/1#discussion_r5001'),
+  (5002, 'review',       9200001, 9000002, 9300002, 'app/webhooks.py',                     'Nit: rename MAX_RETRIES.',           now() - interval '43 days', 'https://github.com/acme-org/payments-api/pull/1#discussion_r5002'),
+  (5003, 'conversation', 9200002, NULL,    NULL,    NULL,                                  'Comment from a deleted account.',    now() - interval '48 days', NULL),   -- ghost author -> skipped
+  (5004, 'conversation', 9200003, 9000005, NULL,    NULL,                                  'CI: build passed.',                  now() - interval '29 days', 'https://github.com/acme-org/web-dashboard/pull/1#issuecomment-5004'),
+  (5003, 'review',       9200003, 9000001, 9300006, 'src/components/PaymentsTable.tsx',    'Use the shared fetch helper.',       now() - interval '25 days', 'https://github.com/acme-org/web-dashboard/pull/1#discussion_r5003'),
+  (5005, 'conversation', 9200005, 9000003, NULL,    NULL,                                  'Thanks for the quick review!',       now() - interval '16 days', 'https://github.com/alice/cli-tools/pull/1#issuecomment-5005');
 
 COMMIT;

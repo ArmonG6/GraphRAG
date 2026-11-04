@@ -1,0 +1,225 @@
+import os
+from datetime import datetime, timezone
+
+import pytest
+from neo4j import READ_ACCESS
+from neo4j.time import DateTime as Neo4jDateTime
+
+from app.llm.embedding_provider import FakeEmbedder
+from retrieval import neo4j_search, traversal, vector_search
+from retrieval.backend import retrieval_backend
+from retrieval.neo4j_search import (
+    EmbeddingModelMismatch,
+    component_keys,
+    contributor_for,
+    search_commits,
+    to_commit_hit,
+    top_folder,
+)
+
+REPO = "presmihaylov/todocheck"
+WHEN = datetime(2022, 2, 11, 12, 44, 49, tzinfo=timezone.utc)
+
+
+def a_row(**overrides):
+    row = {
+        "sha": "b2701e29396f0bd38dc48cd5b5009d42d9597617", "repo": REPO,
+        "message": "implement apitoken authentication method for JIRA issue tracker (#174)",
+        "summary": None, "committed_at": Neo4jDateTime.from_native(WHEN), "additions": 130, "deletions": 39,
+        "author_name": "Preslav Mihaylov", "author_email": "Someone@Example.com ",
+        "embedding_model": "fake", "user_id": 7642330, "login": "presmihaylov", "user_name": "Pres Mihaylov",
+        "user_type": "User", "paths": ["README.md", "issuetracker/internal/jira/jira.go", "config/auth.go"],
+        "score": 0.802,
+    }
+    return row | overrides
+
+
+# --- Mapping the team's graph onto the contract ----------------------------------------
+
+@pytest.mark.parametrize("path, folder", [
+    ("issuetracker/internal/jira/jira.go", "issuetracker"),
+    ("config/auth.go", "config"),
+    ("README.md", None),
+    ("checker\\checker.go", "checker"),   # tolerate Windows-style paths
+])
+def test_top_folder(path, folder):
+    assert top_folder(path) == folder
+
+
+def test_component_keys_skip_root_files_and_deduplicate():
+    paths = ["README.md", "config/a.go", "config/b.go", "issuetracker/x.go"]
+    assert component_keys(REPO, paths) == [f"{REPO}:config", f"{REPO}:issuetracker"]
+
+
+def test_linked_author_uses_github_id():
+    ref = contributor_for(a_row())
+    assert (ref.contributor_id, ref.display_name, ref.github_login, ref.is_bot) == \
+        ("github:7642330", "Pres Mihaylov", "presmihaylov", False)
+
+
+def test_linked_bot_is_flagged():
+    assert contributor_for(a_row(login="dependabot[bot]", user_type="Bot")).is_bot
+
+
+def test_unlinked_author_uses_normalized_email_and_git_name():
+    ref = contributor_for(a_row(user_id=None, login=None, user_name=None, user_type=None))
+    assert (ref.contributor_id, ref.display_name, ref.github_login) == \
+        ("email:someone@example.com", "Preslav Mihaylov", None)
+
+
+def test_unlinked_author_without_email_falls_back_to_name():
+    ref = contributor_for(a_row(user_id=None, author_email=None))
+    assert ref.contributor_id == "name:Preslav Mihaylov"
+
+
+def test_row_becomes_commit_hit():
+    hit = to_commit_hit(a_row())
+    assert hit.sha.startswith("b2701e2") and hit.repo == REPO
+    assert hit.committed_at == WHEN and hit.summary is None
+    assert hit.file_keys == [f"{REPO}:README.md", f"{REPO}:config/auth.go",
+                             f"{REPO}:issuetracker/internal/jira/jira.go"]
+    assert hit.component_keys == [f"{REPO}:config", f"{REPO}:issuetracker"]
+    assert (hit.additions, hit.deletions, hit.similarity) == (130, 39, 0.802)
+
+
+def test_score_just_above_one_is_clamped():
+    assert to_commit_hit(a_row(score=1.0000002)).similarity == 1.0
+
+
+def test_incomplete_row_is_dropped():
+    assert to_commit_hit(a_row(committed_at=None)) is None
+    assert to_commit_hit(a_row(sha=None)) is None
+
+
+# --- The search, with a pretend Neo4j --------------------------------------------------
+
+class FakeRecord:
+    def __init__(self, data):
+        self._data = data
+
+    def data(self):
+        return self._data
+
+
+class FakeTx:
+    def __init__(self, driver):
+        self.driver = driver
+
+    def run(self, query, **params):
+        self.driver.calls.append((query, params))
+        return [FakeRecord(r) for r in self.driver.rows]
+
+
+class FakeSession:
+    def __init__(self, driver, kwargs):
+        self.driver, self.kwargs = driver, kwargs
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute_read(self, work):
+        self.driver.access_modes.append(self.kwargs.get("default_access_mode"))
+        return work(FakeTx(self.driver))
+
+
+class FakeDriver:
+    def __init__(self, rows):
+        self.rows, self.calls, self.access_modes = rows, [], []
+
+    def session(self, **kwargs):
+        return FakeSession(self, kwargs)
+
+
+def search(rows, **kwargs):
+    driver = FakeDriver(rows)
+    hits = search_commits(kwargs.pop("topic", "Jira authentication"), driver=driver,
+                          embedder=FakeEmbedder(dimensions=4), **kwargs)
+    return hits, driver
+
+
+def test_search_sends_the_vector_and_reads_only():
+    hits, driver = search([a_row()])
+    [(query, params)] = driver.calls
+    assert query.startswith("CYPHER 25")
+    assert "SEARCH c IN (VECTOR INDEX commit_embedding FOR $vector LIMIT $k) SCORE AS score" in query
+    assert "count { (c)-[:PARENT]->() } <= 1" in query          # merge commits skipped
+    assert len(params["vector"]) == 4 and params["repo"] is None
+    assert params["k"] == 40                                      # limit 10, over-fetched 4x
+    assert driver.access_modes == [READ_ACCESS]
+    assert [h.sha[:7] for h in hits] == ["b2701e2"]
+
+
+def test_repo_filter_is_passed_to_the_query():
+    _, driver = search([a_row()], repo=REPO)
+    assert driver.calls[0][1]["repo"] == REPO
+
+
+@pytest.mark.parametrize("component", ["issuetracker", "issuetracker/", f"{REPO}:issuetracker"])
+def test_component_filter_keeps_commits_touching_that_folder(component):
+    rows = [a_row(sha="a" * 40, paths=["config/x.go"]), a_row(sha="b" * 40, paths=["issuetracker/y.go"])]
+    hits, driver = search(rows, component=component)
+    assert [h.sha[0] for h in hits] == ["b"]
+    if ":" in component:
+        assert driver.calls[0][1]["repo"] == REPO
+
+
+def test_limit_is_applied_after_filtering():
+    rows = [a_row(sha=c * 40, score=0.9 - i / 100) for i, c in enumerate("abcdef")]
+    hits, driver = search(rows, limit=2)
+    assert [h.sha[0] for h in hits] == ["a", "b"]
+    assert driver.calls[0][1]["k"] == 20                          # at least 20 candidates
+
+
+def test_model_mismatch_is_an_error():
+    with pytest.raises(EmbeddingModelMismatch, match="openai/text-embedding-3-small"):
+        search([a_row(embedding_model="openai/text-embedding-3-small")])
+
+
+def test_empty_topic_never_queries():
+    hits, driver = search([a_row()], topic="   ")
+    assert hits == [] and driver.calls == []
+
+
+# --- The switch between fake and real data ----------------------------------------------
+
+def test_default_backend_is_the_fake_repo(monkeypatch):
+    monkeypatch.delenv("RETRIEVAL_BACKEND", raising=False)
+    assert retrieval_backend() == "stub"
+    assert vector_search.search_commits_by_topic("caching")[0].repo == "acme/shop"
+
+
+def test_neo4j_backend_routes_topic_search_and_empties_the_rest(monkeypatch):
+    monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
+    calls = []
+    monkeypatch.setattr(neo4j_search, "search_commits",
+                        lambda topic, repo=None, component=None, limit=10: calls.append((topic, repo, component, limit)) or [])
+    assert vector_search.search_commits_by_topic("caching", component="cache", limit=3) == []
+    assert calls == [("caching", None, "cache", 3)]
+    assert vector_search.search_prs_by_topic("caching") == []
+    assert traversal.get_experts_for_component("cache") == []
+    assert traversal.get_component_contributors("cache") == []
+    assert traversal.get_contributor_activity("ada") is None
+
+
+def test_unknown_backend_is_rejected(monkeypatch):
+    monkeypatch.setenv("RETRIEVAL_BACKEND", "mysql")
+    with pytest.raises(ValueError, match="RETRIEVAL_BACKEND"):
+        retrieval_backend()
+
+
+# --- Optional: a real search of the local todocheck graph (tiny OpenRouter cost) ------------
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1" or os.environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="needs Neo4j with todocheck data and OpenRouter; set RUN_NEO4J_TESTS=1 and RUN_LIVE_TESTS=1")
+def test_live_search_of_the_todocheck_graph(local_env, monkeypatch):
+    from app.llm.embedding_provider import get_embedder
+    from retrieval.backend import get_graph_driver
+
+    hits = search_commits("Jira API token authentication", limit=3,
+                          driver=get_graph_driver(), embedder=get_embedder("openrouter"))
+    assert any("apitoken" in h.message for h in hits)
+    assert all(h.repo == REPO and 0 < h.similarity <= 1 for h in hits)
+    assert any(f"{REPO}:issuetracker" in h.component_keys for h in hits)

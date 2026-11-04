@@ -61,5 +61,20 @@ def test_get_chat_model_reads_env_var(monkeypatch):
 
 def test_unknown_provider_gives_clear_error(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
-    with pytest.raises(ValueError, match="Only 'fake' exists so far"):
+    with pytest.raises(ValueError, match="Use 'fake' or 'openrouter'"):
         get_chat_model()
+
+
+def test_openrouter_needs_a_key(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="needs LLM_API_KEY"):
+        get_chat_model("openrouter")
+
+
+def test_openrouter_uses_chat_model_env_var(monkeypatch):
+    pytest.importorskip("langchain_openai")
+    monkeypatch.setenv("LLM_API_KEY", "sk-or-test")
+    monkeypatch.setenv("CHAT_MODEL", "openai/gpt-5-mini")
+    model = get_chat_model("openrouter")
+    assert model.model_name == "openai/gpt-5-mini"
+    assert model.openai_api_base == "https://openrouter.ai/api/v1"

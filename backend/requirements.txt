@@ -1,5 +1,16 @@
 neo4j>=6.0,<7
 pydantic>=2.7,<3
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+httpx>=0.27,<1           # FastAPI's TestClient
 langchain-core>=1.0,<2
+langchain-openai>=1.0,<2  # OpenRouter: LLM_PROVIDER=openrouter and ingestion/enrich.py
 langgraph>=1.0,<2
+requests>=2.31,<3         # embeddings (app/llm/embedding_provider.py) and ingestion/ingest.py
+python-dotenv>=1.0,<2
 pytest>=8
+
+# ingestion/
+pydriller>=2.6,<3
+psycopg2-binary>=2.9,<3   # ingest.py, enrich.py
+psycopg[binary]>=3.1,<4   # embed_commits.py
