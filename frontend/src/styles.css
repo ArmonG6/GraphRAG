@@ -545,7 +545,11 @@ textarea {
   gap: 5px;
 }
 
-.legend-line {
+/* A short sample of a line style. Two classes, so it beats ".graph svg" (full width), which
+   would otherwise stretch it across the panel. */
+.graph-legend .legend-line {
+  display: inline-block;
+  flex: none;
   width: 22px;
   height: 8px;
   overflow: visible;
