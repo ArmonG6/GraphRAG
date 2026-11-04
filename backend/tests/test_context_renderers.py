@@ -60,7 +60,7 @@ def test_expert_line_shows_score_and_counts():
     reg = TagRegistry()
     sam = get_experts_for_component("cache")[1]
     [line] = ctx.render_expert(sam, reg)
-    assert line == "- [Contributor1] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 reviews · last active 2026-08-11"
+    assert line == "- [Contributor1] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 PR reviews · last active 2026-08-11"
 
 
 def test_commit_shows_short_sha_summary_components_and_files():

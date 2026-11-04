@@ -38,6 +38,8 @@ in the context.
 - If the context does not answer the question, say so plainly. Do not guess.
 - If the context notes that a name matched several people, mention that.
 - If the context notes that results were omitted, you may say more exist.
+- The Notes section at the top of the context has no tags. Say what a note tells \
+you in words; never write [Notes] or cite a section name.
 - Describe what people did and how their activity compares. Never judge or rank \
 their worth, skill or performance. Saying someone has the highest expertise \
 score is fine.
@@ -128,6 +130,11 @@ def check_citations(text: str, citations: dict[str, Citation]) -> tuple[list[Cit
 
 # --- Answer generation ----------------------------------------------------------------
 
+# "[Notes]" (or "[Note]") written as if the Notes section were a fact to cite. It is no tag, so
+# check_citations() would leave it in the answer, and the UI would show the brackets.
+_SECTION_CITATION = re.compile(r" ?\[notes?\]", re.IGNORECASE)
+
+
 def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel) -> AnswerResult:
     """Answer `question` from `context` and check the answer's citations. Never raises.
 
@@ -150,6 +157,7 @@ def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel
         log.warning("Answer generation failed for question %r", question, exc_info=True)
         return AnswerResult(text=FAILED_ANSWER, **path)
 
+    text = _SECTION_CITATION.sub("", text)  # a safety net for the rule above: notes have no tag
     valid, invalid = check_citations(text, context.citations)
     if invalid:
         log.warning("Answer cited tags that are not in the context: %s", ", ".join(invalid))

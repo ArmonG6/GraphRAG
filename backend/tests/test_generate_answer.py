@@ -73,3 +73,14 @@ def test_llm_failure_returns_apology_and_keeps_path(caplog):
 
 def test_empty_llm_reply_returns_apology():
     assert generate_answer(QUESTION, _context(), FakeChatModel(responses=["   "])).text == FAILED_ANSWER
+
+
+def test_a_notes_section_written_like_a_citation_is_removed():
+    # The Notes section has no tag; a model that cites it anyway must not leave "[Notes]" in the answer.
+    fake = FakeChatModel(responses=[
+        "No component is called that, so I searched by topic [Notes]. Ada Park [Contributor1] knows the cache "
+        "[Component1] [NOTE]."])
+    result = generate_answer(QUESTION, _context(), fake)
+    assert result.text == ("No component is called that, so I searched by topic. Ada Park [Contributor1] "
+                           "knows the cache [Component1].")
+    assert [c.label for c in result.citations] == ["Contributor1", "Component1"] and result.invalid_tags == []

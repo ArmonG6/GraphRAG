@@ -266,7 +266,7 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
     login = f" (@{p.contributor.github_login})" if p.contributor.github_login else ""
     lines = [
         f"{who}{login} · active {_date(p.first_active)} to {_date(p.last_active)} · "
-        f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'review')}"
+        f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'PR review')}"
     ]
     if p.other_names:
         lines.append("  also appears in git as: " + ", ".join(llm_safe(n) for n in p.other_names))
@@ -278,7 +278,7 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
         lines.append("  expert in: no component")
     if p.other_components:
         parts = [f"{_component(reg, r.component_key)} ({_count(r.commit_count, 'commit')}, "
-                 f"{_count(r.review_count, 'review')})" for r in p.other_components]
+                 f"{_count(r.review_count, 'PR review')})" for r in p.other_components]
         lines.append("  also worked on: " + ", ".join(parts))
     for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
         lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(llm_safe(c.message), TITLE_CHARS)}")
@@ -291,14 +291,14 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
 def render_expert(row: ExpertRow, reg: TagRegistry) -> list[str]:
     return [
         f"- {_person(reg, row.contributor)}: score {row.score:.2f} · {_count(row.commit_count, 'commit')} · "
-        f"{row.lines_changed} lines · {_count(row.review_count, 'review')} · last active {_date(row.last_active)}"
+        f"{row.lines_changed} lines · {_count(row.review_count, 'PR review')} · last active {_date(row.last_active)}"
     ]
 
 
 def render_contributor(row: ContributorRow, reg: TagRegistry) -> list[str]:
     return [
         f"- {_person(reg, row.contributor)}: {_count(row.commit_count, 'commit')} · "
-        f"{row.lines_changed} lines · {_count(row.review_count, 'review')} · last active {_date(row.last_active)}"
+        f"{row.lines_changed} lines · {_count(row.review_count, 'PR review')} · last active {_date(row.last_active)}"
     ]
 
 
