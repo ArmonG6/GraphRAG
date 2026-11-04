@@ -92,7 +92,7 @@ def retrieve_structural(plan: QueryPlan) -> PipelineState:
         update["profile"] = traversal.get_contributor_activity(plan.person)
     if not plan.component:
         return update
-    key = traversal.resolve_component_key(plan.component)  # matched once; the lookups get the key
+    key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
@@ -124,7 +124,7 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
     """
     topic = plan.topic_text or ""
     notes = _time_notes(plan)
-    component = traversal.resolve_component_key(plan.component) if plan.component else None
+    component = traversal.resolve_component_key(plan.component, plan.repo) if plan.component else None
     if plan.component and component is None:
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')

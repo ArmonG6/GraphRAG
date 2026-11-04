@@ -196,8 +196,12 @@ REPOSITORIES = "SELECT id, full_name FROM repositories ORDER BY full_name"
 
 NEWEST_COMMIT = "SELECT max(committed_at) AS newest, count(*) AS commits FROM commits WHERE repository_id = %(repo)s"
 
+# A commit with a second parent is a merge commit. Its changes are its parents' work, already
+# counted, and a "merge main into my branch" commit would bring in everything merged meanwhile.
+NOT_A_MERGE = "NOT EXISTS (SELECT 1 FROM commit_parents mp WHERE mp.commit_id = c.id AND mp.position > 0)"
+
 # One row per file a commit changed. The column names are the ones contributor_for() reads.
-COMMIT_FILES = """
+COMMIT_FILES = f"""
     SELECT c.id AS commit_id, c.committed_at, c.llm_data, c.author_name, c.author_email,
            u.id AS user_id, u.login, u.name AS user_name, u.type AS user_type,
            f.path, cf.additions, cf.deletions
@@ -205,8 +209,7 @@ COMMIT_FILES = """
     JOIN commit_files cf ON cf.commit_id = c.id
     JOIN files f ON f.id = cf.file_id
     LEFT JOIN users u ON u.id = c.author_id
-    WHERE c.repository_id = %(repo)s
-      AND (SELECT count(*) FROM commit_parents p WHERE p.commit_id = c.id) < 2  -- not a merge commit
+    WHERE c.repository_id = %(repo)s AND {NOT_A_MERGE}
 """
 
 HAS_REVIEWS = "SELECT to_regclass('pull_request_reviews') IS NOT NULL AS present"
@@ -223,17 +226,24 @@ REVIEWS = """
     GROUP BY r.pull_request_id, u.id, u.login, u.name, u.type
 """
 
-# The files each pull request changed, through its commits that are in the database: the
-# squash or merge commit (merge_commit_sha), or commits from its branch.
-PR_FILES = """
-    SELECT DISTINCT p.id AS pull_request_id, f.path
+# The files each pull request changed, through its commits that are in the database: the commit it
+# was squash-merged as (merge_commit_sha), and the commits from its branch. Merge commits are left
+# out, as everywhere: for a PR merged with a merge commit, its branch commits carry its changes.
+PR_FILES = f"""
+    SELECT p.id AS pull_request_id, f.path
     FROM pull_requests p
-    JOIN commits c ON c.repository_id = p.repository_id
-     AND (c.sha = p.merge_commit_sha
-          OR EXISTS (SELECT 1 FROM pull_request_commits pc WHERE pc.pull_request_id = p.id AND pc.sha = c.sha))
+    JOIN commits c ON c.repository_id = p.repository_id AND c.sha = p.merge_commit_sha
     JOIN commit_files cf ON cf.commit_id = c.id
     JOIN files f ON f.id = cf.file_id
-    WHERE p.repository_id = %(repo)s
+    WHERE p.repository_id = %(repo)s AND {NOT_A_MERGE}
+    UNION
+    SELECT p.id, f.path
+    FROM pull_requests p
+    JOIN pull_request_commits pc ON pc.pull_request_id = p.id
+    JOIN commits c ON c.repository_id = p.repository_id AND c.sha = pc.sha
+    JOIN commit_files cf ON cf.commit_id = c.id
+    JOIN files f ON f.id = cf.file_id
+    WHERE p.repository_id = %(repo)s AND {NOT_A_MERGE}
 """
 
 
@@ -248,11 +258,11 @@ UNLINKED_COMMITS = """
 
 # Per person, over the whole database: what a profile shows as "N commits, N PRs, N reviews".
 # Pull requests aren't in Neo4j yet, so these totals are stored on each person's node.
-PERSON_COMMITS = """
+PERSON_COMMITS = f"""
     SELECT c.author_id AS user_id, c.author_name, c.author_email, c.committed_at AS at,
            u.login, u.name AS user_name, u.type AS user_type
     FROM commits c LEFT JOIN users u ON u.id = c.author_id
-    WHERE (SELECT count(*) FROM commit_parents p WHERE p.commit_id = c.id) < 2
+    WHERE {NOT_A_MERGE}
 """
 
 PERSON_PULL_REQUESTS = """
@@ -485,6 +495,29 @@ def write_people(tx, rows: dict[str, list[dict]]) -> None:
         tx.run(query, {rows_name: rows[rows_name]}).consume()
 
 
+def write_all(driver, scored: list[tuple["RepoData", list[Expertise]]], people: dict[str, list[dict]],
+              out: Callable[[str], None] = print,
+              err: Callable[[str], None] = lambda line: print(line, file=sys.stderr)) -> list[str]:
+    """Write every repository, then everyone's totals. Returns the repositories that aren't in
+    Neo4j yet; every other repository, and the totals, are written anyway."""
+    failed = []
+    for data, results in scored:
+        rows = graph_rows(data, results)
+        with driver.session() as session:
+            try:
+                done = session.execute_write(write_repo, data, rows)
+            except LookupError as e:
+                err(str(e))
+                failed.append(data.repo)
+                continue
+        out(f"{data.repo}: wrote {describe_write(rows, done)}")
+    with driver.session() as session:
+        session.execute_write(write_people, people)
+    out(f"Totals (commits, pull requests, reviews) for "
+        f"{plural(len(people['users']) + len(people['authors']), 'person', 'people')}")
+    return failed
+
+
 def describe_rows(rows: GraphRows) -> str:
     return (f"{plural(len(rows.components), 'component')}, {len(rows.files)} file links, "
             f"{plural(len(rows.users) + len(rows.authors), 'person', 'people')} "
@@ -592,18 +625,10 @@ def main(argv: list[str] | None = None) -> int:
                               auth=(os.environ["NEO4J_USERNAME"], os.environ["NEO4J_PASSWORD"])) as driver:
         for statement in NEO4J_SCHEMA:
             driver.execute_query(statement)
-        for data, results in scored:
-            rows = graph_rows(data, results)
-            with driver.session() as session:
-                try:
-                    done = session.execute_write(write_repo, data, rows)
-                except LookupError as e:
-                    print(e, file=sys.stderr)
-                    return 1
-            print(f"{data.repo}: wrote {describe_write(rows, done)}")
-        with driver.session() as session:
-            session.execute_write(write_people, people)
-        print(f"Totals (commits, pull requests, reviews) for {plural(len(people['users']) + len(people['authors']), 'person', 'people')}")
+        failed = write_all(driver, scored, people)
+    if failed:
+        print(f"Not written: {', '.join(failed)}. Run the graph loader, then this again.", file=sys.stderr)
+        return 1
     return 0
 
 

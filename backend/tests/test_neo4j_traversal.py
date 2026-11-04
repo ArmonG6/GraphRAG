@@ -42,6 +42,14 @@ def test_no_guessing_when_nothing_matches(query):
 
 def test_a_folder_named_like_a_filler_word_is_still_found():
     assert match_component("code", ["code", "docs"]) == "code"
+    assert match_component("the packages folder", ["packages", "src"]) == "packages"
+    assert match_component("components directory", ["components", "lib"]) == "components"
+    assert match_component("the auth code", ["auth", "code"]) == "auth"  # a real name comes first
+
+
+def test_an_exact_name_wins_over_a_looser_match():
+    assert match_component("api", ["Api", "api"]) == "api"
+    assert match_component("root", [ROOT, "root"]) == "root"
 
 
 # --- The lookups, with a pretend Neo4j ---------------------------------------------------
@@ -91,6 +99,8 @@ class FakeDriver:
             rows = self.experts
         elif "CONTRIBUTED_TO" in query:
             rows = self.contributors
+        elif "key" in params:  # COMPONENT_BY_KEY
+            rows = [row for row in self.components if row["key"] == params["key"]]
         else:
             rows = self.components
         return [FakeRecord(row) for row in rows]
@@ -107,7 +117,23 @@ def test_resolve_takes_names_as_people_say_them_or_full_keys():
     assert nt.resolve_component_key("the issue tracker subsystem", driver=driver) == f"{REPO}:issuetracker"
     assert nt.resolve_component_key(f"{REPO}:checker", driver=driver) == f"{REPO}:checker"
     assert nt.resolve_component_key("jira", driver=driver) is None
-    assert [params["repo"] for _, params in driver.calls] == [None, REPO, None]  # a full key narrows to its repo
+    # a full key is one lookup on the key; names read the components (of the given repo, if any)
+    assert [params for _, params in driver.calls] == [{"repo": None}, {"key": f"{REPO}:checker"}, {"repo": None}]
+
+
+def test_an_exact_key_is_never_matched_to_another_component():
+    driver = FakeDriver()
+    driver.components.append({"key": f"{REPO}:root", "name": "root"})  # a folder really called root
+    assert nt.resolve_component_key(f"{REPO}:root", driver=driver) == f"{REPO}:root"
+    assert nt.resolve_component_key(f"{REPO}:{ROOT}", driver=driver) == f"{REPO}:{ROOT}"
+    assert nt.resolve_component_key("root", driver=driver) == f"{REPO}:root"  # the exact name wins
+    assert nt.resolve_component_key("root files", driver=driver) == f"{REPO}:{ROOT}"
+
+
+def test_a_full_key_that_does_not_exist_is_matched_by_name_in_its_repo():
+    driver = FakeDriver()
+    assert nt.resolve_component_key(f"{REPO}:matcher", driver=driver) == f"{REPO}:matchers"
+    assert driver.calls[-1][1] == {"repo": REPO}
 
 
 def test_experts_come_back_best_first_as_expert_rows():

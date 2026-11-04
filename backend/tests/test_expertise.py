@@ -324,6 +324,9 @@ def test_loading_from_a_throwaway_postgres_database():
             conn.execute("""INSERT INTO pull_requests (id, repository_id, number, title, state, author_id, created_at, merge_commit_sha) VALUES
                 (100, 1, 100, 'Sam''s change', 'closed', 11, '2026-02-20', %s),
                 (101, 1, 101, 'Ada''s unmerged idea', 'closed', 10, '2026-02-25', NULL)""", (sha["sam_squash"],))
+            # Sam's branch also had a "merge main into my branch" commit: the merge commit, which
+            # touches checker. It must not count as part of what Sam's pull request changed.
+            conn.execute("INSERT INTO pull_request_commits (pull_request_id, sha) VALUES (100, %s)", (sha["merge"],))
             conn.execute("""INSERT INTO pull_request_reviews (id, pull_request_id, reviewer_id, state, submitted_at) VALUES
                 (1, 100, 10, 'CHANGES_REQUESTED', '2026-02-21'),
                 (2, 100, 10, 'APPROVED', '2026-02-22'),
@@ -350,3 +353,37 @@ def test_loading_from_a_throwaway_postgres_database():
     finally:
         with psycopg.connect(base + "/postgres", autocommit=True) as admin:
             admin.execute(f"DROP DATABASE IF EXISTS {scratch}")
+
+
+class FakeWriteDriver:
+    """A Neo4j driver whose write transactions run the given function, with "a/missing" not in the graph."""
+
+    def __init__(self):
+        self.written = []
+
+    def session(self):
+        driver = self
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute_write(self, work, *args):
+                if work is ex.write_repo and args[0].repo == "a/missing":
+                    raise LookupError("a/missing isn't in Neo4j yet; run the graph loader (sync_github_graph.py) first.")
+                driver.written.append(args[0].repo if work is ex.write_repo else "people")
+                return {name: 0 for name, *_ in ex.WRITES}
+
+        return Session()
+
+
+def test_a_repository_missing_from_neo4j_does_not_stop_the_others_or_the_totals():
+    scored = [(ex.RepoData(repo, NEWEST, 0, [], [], 0), []) for repo in ("a/missing", "b/present")]
+    driver, out, err = FakeWriteDriver(), [], []
+    failed = ex.write_all(driver, scored, {"users": [], "authors": []}, out=out.append, err=err.append)
+    assert failed == ["a/missing"]
+    assert driver.written == ["b/present", "people"]
+    assert "run the graph loader" in err[0] and out[0].startswith("b/present: wrote ")

@@ -116,3 +116,15 @@ def test_a_topic_filter_on_a_non_component_searches_everything_and_says_so():
     update = retrieve_topical(QueryPlan(type="topical", topic_text="caching", component="payments"))
     assert update["commit_hits"]  # the filter would have matched nothing
     assert update["notes"] == ['No component is called "payments", so the search covers the whole repository.']
+
+
+def test_component_names_are_matched_in_the_question_s_repository(monkeypatch):
+    from retrieval import traversal
+
+    asked = []
+    monkeypatch.setattr(traversal, "resolve_component_key",
+                        lambda component, repo=None: asked.append((component, repo)) or CACHE)
+    retrieve_structural(QueryPlan(type="structural", component="cache", repo="acme/shop"))
+    retrieve_topical(QueryPlan(type="topical", topic_text="caching", component="cache", repo="acme/shop"))
+    # every match of the question's own name carries its repository (lookups then use the full key)
+    assert [call for call in asked if call[0] == "cache"] == [("cache", "acme/shop"), ("cache", "acme/shop")]

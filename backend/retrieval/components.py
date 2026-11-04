@@ -62,19 +62,23 @@ def match_component(query: str, names: Iterable[str]) -> str | None:
     """The component name `query` refers to, the way people say it, or None.
 
     'the issue tracker subsystem' -> 'issuetracker', 'matcher' -> 'matchers', 'root files' -> '(root)'.
-    Case, spaces, dashes, plurals and words such as "component" or "module" don't matter. There
-    is no guessing beyond that: a name that matches no component returns None.
+    An exact name wins. Otherwise case, spaces, dashes, plurals and words such as "component" or
+    "module" don't matter. There is no guessing beyond that: a name that matches no component
+    returns None.
     """
-    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in FILLER_WORDS]
-    wanted = "".join(words) or _squash(query)  # a folder really named "code" is still found
-    if wanted in ROOT_ALIASES:
-        wanted = _squash(ROOT)
-    if not wanted:
-        return None
     names = list(names)
-    for same in (lambda name: _squash(name) == wanted,
-                 lambda name: _singular(_squash(name)) == _singular(wanted)):
-        for name in names:
-            if same(name):
-                return name
+    if query.strip() in names:
+        return query.strip()
+    words = re.findall(r"[a-z0-9]+", query.lower())
+    kept = [w for w in words if w not in FILLER_WORDS]
+    # When every word is one we normally drop ("the packages folder"), the folder may really be
+    # called one of them, so each is tried on its own.
+    for wanted in (["".join(kept)] if kept else words):
+        if wanted in ROOT_ALIASES:
+            wanted = _squash(ROOT)
+        for same in (lambda name: _squash(name) == wanted,
+                     lambda name: _singular(_squash(name)) == _singular(wanted)):
+            for name in names:
+                if same(name):
+                    return name
     return None

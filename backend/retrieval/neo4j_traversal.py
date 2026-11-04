@@ -12,7 +12,6 @@ as parameters.
 """
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from neo4j import READ_ACCESS, Driver
@@ -20,7 +19,7 @@ from neo4j import READ_ACCESS, Driver
 from retrieval.backend import get_graph_driver
 from retrieval.components import changes_with_everything, match_component
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
-from retrieval.neo4j_search import to_commit_ref
+from retrieval.neo4j_search import to_commit_ref, to_datetime
 from retrieval.people import match_rank
 
 TOP_COMPONENTS_IN_PROFILE = 5
@@ -28,6 +27,9 @@ RECENT_COMMITS_IN_PROFILE = 5
 OTHER_MATCHES_LISTED = 5
 
 log = logging.getLogger(__name__)
+
+# A full key, as the pipeline passes it on once a name is matched: one lookup on an indexed key.
+COMPONENT_BY_KEY = "MATCH (c:Component {component_key: $key}) RETURN c.component_key AS key"
 
 COMPONENTS = """
 MATCH (c:Component) WHERE $repo IS NULL OR c.repo = $repo
@@ -97,14 +99,6 @@ def _read(driver: Driver | None, query: str, **params: Any) -> list[dict[str, An
         return session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
 
 
-def _to_datetime(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if hasattr(value, "to_native"):  # neo4j.time.DateTime
-        value = value.to_native()
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-
-
 def _person(row: dict[str, Any]) -> ContributorRef:
     return ContributorRef(
         contributor_id=row["contributor_id"],
@@ -121,19 +115,22 @@ def _activity(row: dict[str, Any], key: str) -> dict[str, Any]:
         "commit_count": int(row.get("commit_count") or 0),
         "lines_changed": int(row.get("lines_changed") or 0),
         "review_count": int(row.get("review_count") or 0),
-        "last_active": _to_datetime(row.get("last_active")),
+        "last_active": to_datetime(row.get("last_active")),
     }
 
 
 def resolve_component_key(component: str, repo: str | None = None, *, driver: Driver | None = None) -> str | None:
     """The component_key a name refers to ("issue tracker" -> "owner/repo:issuetracker"), or None.
 
-    Takes a name as people say it (see retrieval.components.match_component) or a full key.
+    Takes a name as people say it (see retrieval.components.match_component) or a full key. An
+    exact key or name is taken as it is, so "owner/repo:root" never turns into "(root)".
     """
     component = (component or "").strip()
     if not component:
         return None
     if ":" in component:
+        if _read(driver, COMPONENT_BY_KEY, key=component):
+            return component
         prefix, component = component.split(":", 1)
         repo = repo or prefix.strip() or None
     rows = _read(driver, COMPONENTS, repo=repo)
@@ -210,8 +207,8 @@ def get_contributor_activity(name: str, *, driver: Driver | None = None) -> Cont
     known = {person.display_name.lower(), (person.github_login or "").lower()}
     return ContributorProfile(
         contributor=person,
-        first_active=_to_datetime(best.get("first_active")),
-        last_active=_to_datetime(best.get("last_active")),
+        first_active=to_datetime(best.get("first_active")),
+        last_active=to_datetime(best.get("last_active")),
         commit_count=int(best["commit_count"]),
         pr_count=int(best["pr_count"]),
         review_count=int(best["review_count"]),

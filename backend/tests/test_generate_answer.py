@@ -84,3 +84,9 @@ def test_a_notes_section_written_like_a_citation_is_removed():
     assert result.text == ("No component is called that, so I searched by topic. Ada Park [Contributor1] "
                            "knows the cache [Component1].")
     assert [c.label for c in result.citations] == ["Contributor1", "Component1"] and result.invalid_tags == []
+
+
+def test_a_link_labelled_notes_is_not_removed():
+    fake = FakeChatModel(responses=["Ada Park [Contributor1] wrote the [notes](https://example.com/notes)."])
+    result = generate_answer(QUESTION, _context(), fake)
+    assert result.text == "Ada Park [Contributor1] wrote the [notes](https://example.com/notes)."

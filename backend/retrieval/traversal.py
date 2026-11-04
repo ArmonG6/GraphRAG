@@ -11,7 +11,7 @@ from retrieval import neo4j_traversal, stub_data
 from retrieval.backend import use_neo4j
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 
-RECENT_COMMITS_IN_PROFILE = 5
+RECENT_COMMITS_IN_PROFILE = neo4j_traversal.RECENT_COMMITS_IN_PROFILE  # the same for both backends
 
 
 def resolve_component_key(component: str, repo: str | None = None) -> str | None:

@@ -132,7 +132,7 @@ def check_citations(text: str, citations: dict[str, Citation]) -> tuple[list[Cit
 
 # "[Notes]" (or "[Note]") written as if the Notes section were a fact to cite. It is no tag, so
 # check_citations() would leave it in the answer, and the UI would show the brackets.
-_SECTION_CITATION = re.compile(r" ?\[notes?\]", re.IGNORECASE)
+_SECTION_CITATION = re.compile(r" ?\[notes?\](?!\()", re.IGNORECASE)  # not "[notes](url)", a link
 
 
 def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel) -> AnswerResult:

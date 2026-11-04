@@ -58,7 +58,7 @@ class EmbeddingModelMismatch(RuntimeError):
 
 # --- Mapping the team's graph onto the contract ----------------------------------------
 
-def _to_datetime(value: Any) -> datetime | None:
+def to_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
     if hasattr(value, "to_native"):  # neo4j.time.DateTime
@@ -67,7 +67,7 @@ def _to_datetime(value: Any) -> datetime | None:
 
 
 def _commit_fields(row: dict[str, Any]) -> dict[str, Any] | None:
-    committed_at = _to_datetime(row.get("committed_at"))
+    committed_at = to_datetime(row.get("committed_at"))
     if not row.get("sha") or committed_at is None:
         return None
     repo = row["repo"]
