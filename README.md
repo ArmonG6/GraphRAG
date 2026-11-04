@@ -97,9 +97,10 @@ For a complete setup from scratch, with every command, see
    ```
    python -m ingestion.embed_commits
    ```
-4. Load the data into Neo4j with the graph loader (`feature/neo4j-import`), then create and check
-   the vector index, and score who knows each component:
+4. Load the data into Neo4j with the graph loader, then create and check the vector index, and
+   score who knows each component:
    ```
+   python ingestion/sync_github_graph.py
    python -m ingestion.neo4j_setup
    python -m ingestion.expertise
    ```
@@ -129,11 +130,11 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 ## Status
 
 - Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
-  comment ingestion, LLM commit enrichment (tested on todocheck), commit embeddings with topic search
-  over Neo4j, expertise scores per component with expert, contributor and person lookups over Neo4j,
-  the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
-- In progress: Neo4j graph loader (`feature/neo4j-import`).
-- Planned: loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
+  comment ingestion, LLM commit enrichment (tested on todocheck), the Neo4j graph loader (pull
+  requests included), commit embeddings with topic search over Neo4j, expertise scores per component
+  with expert, contributor and person lookups over Neo4j, the question-answering pipeline, and the
+  chat UI talking to it through `POST /chat`.
+- Planned: pull request summaries and search, documentation and Jira ingestion.
 
 ## Team
 

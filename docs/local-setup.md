@@ -138,16 +138,16 @@ python -m ingestion.embed_commits
 The dry run shows what would be embedded, at no cost. Commits without a summary are skipped and
 counted, so run the summaries first.
 
-Load the data into Neo4j with Armon's graph loader. Until it is merged into main, copy it from his
-branch first, and don't commit the copy:
+Load the data into Neo4j with the graph loader, then index it and score it:
 
 ```
-git restore --source origin/feature/neo4j-import -- ingestion/sync_github_graph.py
 python ingestion/sync_github_graph.py
 python -m ingestion.neo4j_setup
 python -m ingestion.expertise
 ```
 
+The graph loader copies the users, repositories, commits, files and pull requests (with their
+reviews and comments) from Postgres into Neo4j; `--dry-run` shows the counts first, at no cost.
 `neo4j_setup` creates the vector index and reports how many commits are searchable. `expertise`
 scores who knows each component (each top-level folder, plus "(root)" for the files at the top of
 the repository) and writes the components, the scores and authors without a GitHub account into
