@@ -56,3 +56,11 @@ def test_component_versus_topic_boundary_is_taught():
 def test_judging_people_is_unsupported():
     assert dict(EXAMPLES)["Who is the worst developer on the team?"].type == "unsupported"
     assert "Never judge or rank people" in _render()[0].content
+
+
+def test_subsystems_modules_and_packages_are_components():
+    plans = dict(EXAMPLES)
+    assert plans["Who knows the storage subsystem best?"] == QueryPlan(type="structural", component="storage")
+    assert plans["Who maintains the api module?"] == QueryPlan(type="structural", component="api")
+    system = _render()[0].content
+    assert all(word in system for word in ("subsystem", "module", "package", "directory"))

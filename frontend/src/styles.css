@@ -252,8 +252,8 @@ textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* Icon-only chips; component chips show their name too, so they keep the normal padding. */
 .chip-contributor,
-.chip-component,
 .chip-file {
   padding: 0 5px;
 }
@@ -496,6 +496,19 @@ textarea {
   transition: opacity 0.2s;
 }
 
+/* Who knows a component: solid, thick, in the component color. Before the .active rules, so a
+   selected line still turns red. */
+.graph-edge.type-expert_in path {
+  stroke: var(--purple);
+  stroke-width: 3;
+  opacity: 0.9;
+}
+
+/* Worked on a component without being its expert: dashed. */
+.graph-edge.type-contributed_to path {
+  stroke-dasharray: 4 4;
+}
+
 .graph-edge.active path {
   stroke: var(--red);
   stroke-width: 2.5;
@@ -505,6 +518,11 @@ textarea {
 .graph-edge.active text {
   fill: var(--red);
   font-weight: 600;
+}
+
+/* A selected expert line stays thicker than the other selected lines. */
+.graph-edge.active.type-expert_in path {
+  stroke-width: 3.5;
 }
 
 .graph-node.faded,
@@ -525,6 +543,16 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+/* A short sample of a line style. Two classes, so it beats ".graph svg" (full width), which
+   would otherwise stretch it across the panel. */
+.graph-legend .legend-line {
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 8px;
+  overflow: visible;
 }
 
 .dot {

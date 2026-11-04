@@ -60,7 +60,7 @@ def test_expert_line_shows_score_and_counts():
     reg = TagRegistry()
     sam = get_experts_for_component("cache")[1]
     [line] = ctx.render_expert(sam, reg)
-    assert line == "- [Contributor1] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 reviews · last active 2026-08-11"
+    assert line == "- [Contributor1] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 PR reviews · last active 2026-08-11"
 
 
 def test_commit_shows_short_sha_summary_components_and_files():
@@ -115,6 +115,25 @@ def test_profile_mentions_ambiguous_name():
     lines = ctx.render_profile(get_contributor_activity("sam"), TagRegistry())
     assert lines[0].startswith("[Contributor1] Sam Lee (@samlee) · active")
     assert "also matched [Contributor2] Samantha Ortiz" in lines[-1]
+
+
+def test_profile_shows_other_names_and_separates_expertise_from_other_work():
+    profile = get_contributor_activity("ada").model_copy(update={"other_names": ["Ada P. <ada@example.com>"]})
+    lines = ctx.render_profile(profile, TagRegistry())
+    names = next(line for line in lines if line.startswith("  also appears in git as: "))
+    assert "Ada P." in names and "@example.com" not in names  # emails never reach the LLM
+    expert = next(line for line in lines if line.startswith("  expert in: "))
+    assert "(score " in expert and " commit" in expert
+
+
+def test_a_profile_with_no_expertise_says_so():
+    ada = get_contributor_activity("ada")
+    worked_on = [row.model_copy(update={"contributor": ada.contributor}) for row in get_component_contributors("api")[:1]]
+    profile = ada.model_copy(update={"top_components": [], "other_components": worked_on})
+    lines = ctx.render_profile(profile, TagRegistry())
+    assert "  expert in: no component" in lines
+    also = next(line for line in lines if line.startswith("  also worked on: "))
+    assert "] api (" in also and " review" in also
 
 
 def test_headers_tag_the_component():

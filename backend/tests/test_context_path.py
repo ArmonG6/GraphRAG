@@ -91,3 +91,14 @@ def test_no_topic_node_without_topic_matches():
 def test_empty_context_has_empty_path():
     ctx = assemble_context()
     assert ctx.nodes == [] and ctx.edges == []
+
+
+def test_an_expert_gets_one_link_to_the_component_not_two():
+    ctx = assemble_context(experts=get_experts_for_component("cache"), contributors=get_component_contributors("cache"))
+    edges = _edges(ctx)
+    experts = {r.contributor.contributor_id for r in get_experts_for_component("cache")}
+    for person in experts:
+        assert (person, "EXPERT_IN", CACHE) in edges
+        assert (person, "CONTRIBUTED_TO", CACHE) not in edges  # would be drawn on top of the expert link
+    others = {r.contributor.contributor_id for r in get_component_contributors("cache")} - experts
+    assert all((person, "CONTRIBUTED_TO", CACHE) in edges for person in others)

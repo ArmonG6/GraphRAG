@@ -39,7 +39,8 @@ def test_braces_in_context_pass_through_literally():
 def test_key_rules_are_present():
     for rule in ("Use only facts from the context", "cite the tag", "Never mention a person",
                  "say so plainly", "Never judge or rank", "Do not present bots as experts",
-                 "Do not assume anyone's pronouns", "Tags are numbered afresh for each question"):
+                 "Do not assume anyone's pronouns", "Tags are numbered afresh for each question",
+                 "never write [Notes]"):
         assert rule in SYSTEM_PROMPT
 
 

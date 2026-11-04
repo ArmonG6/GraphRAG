@@ -38,10 +38,18 @@ interface DrawnEdge {
   d: string;
   labelX: number;
   labelY: number;
+  labelAnchor: "start" | "middle" | "end";
   label: string;
+  type: string; // EXPERT_IN, CONTRIBUTED_TO, ...: styled per type (see .graph-edge.type-* in styles.css)
   active: boolean;
   faded: boolean;
 }
+
+// Line styles explained in the legend, when the graph has them.
+const EDGE_LEGEND: [type: string, label: string][] = [
+  ["EXPERT_IN", "expert in"],
+  ["CONTRIBUTED_TO", "contributed to"],
+];
 
 interface Layout {
   width: number;
@@ -49,6 +57,7 @@ interface Layout {
   columns: NodeKind[];
   pos: Map<string, { x: number; y: number; col: number }>;
   edges: DrawnEdge[];
+  edgeTypes: Set<string>;
   connected: Set<string>;
 }
 
@@ -72,7 +81,7 @@ export default function Graph({ nodes, edges, selectedId, onSelect }: Props) {
       </svg>
 
       <div className="graph-foot">
-        <Legend columns={layout.columns} />
+        <Legend columns={layout.columns} edgeTypes={layout.edgeTypes} />
         <button type="button" className="graph-button" onClick={() => setEnlarged(true)}>
           Enlarge graph
         </button>
@@ -144,10 +153,21 @@ function computeLayout(nodes: PathNode[], edges: PathEdge[], selectedId: string 
     }
     const active = selectedId !== null && (edge.source === selectedId || edge.target === selectedId);
     const faded = selectedId !== null && !active;
-    return [{ key: i, d, labelX, labelY, label: edgeLabel(edge), active, faded }];
+    // Only the selected node's lines are labelled. They all meet at that node, so labels at their
+    // middles pile up near it; beside the node at each line's other end they are a row apart.
+    let labelAnchor: DrawnEdge["labelAnchor"] = "middle";
+    if (active) {
+      const farIsSource = edge.target === selectedId;
+      const [farX, farY, away] = farIsSource ? [x1, y1, dir] : [x2, y2, -dir];
+      labelX = farX + away * 6;
+      labelY = farY - 6;
+      labelAnchor = away > 0 ? "start" : "end";
+    }
+    return [{ key: i, d, labelX, labelY, labelAnchor, label: edgeLabel(edge), type: edge.type, active, faded }];
   });
 
-  return { width, height, columns, pos, edges: drawn, connected };
+  const edgeTypes = new Set(drawn.map((e) => e.type));
+  return { width, height, columns, pos, edges: drawn, edgeTypes, connected };
 }
 
 /** The lines, nodes and labels, drawn into whichever <svg> holds them. */
@@ -163,7 +183,8 @@ function GraphContent({
   onNodeClick?: (id: string) => void;
 }) {
   const dimmed = (id: string) => selectedId !== null && !layout.connected.has(id);
-  const edgeClass = (e: DrawnEdge) => `graph-edge${e.active ? " active" : ""}${e.faded ? " faded" : ""}`;
+  const edgeClass = (e: DrawnEdge) =>
+    `graph-edge type-${e.type.toLowerCase()}${e.active ? " active" : ""}${e.faded ? " faded" : ""}`;
 
   return (
     <>
@@ -198,7 +219,7 @@ function GraphContent({
         .filter((e) => e.active)
         .map((e) => (
           <g key={e.key} className={edgeClass(e)}>
-            <text x={e.labelX} y={e.labelY} textAnchor="middle">
+            <text x={e.labelX} y={e.labelY} textAnchor={e.labelAnchor}>
               {e.label}
             </text>
           </g>
@@ -207,13 +228,22 @@ function GraphContent({
   );
 }
 
-function Legend({ columns }: { columns: NodeKind[] }) {
+function Legend({ columns, edgeTypes }: { columns: NodeKind[]; edgeTypes: Set<string> }) {
   return (
     <div className="graph-legend">
       {columns.map((kind) => (
         <span key={kind}>
           <i className={`dot kind-${kind}`} />
           {KIND_LABEL[kind]}
+        </span>
+      ))}
+      {EDGE_LEGEND.filter(([type]) => edgeTypes.has(type)).map(([type, label]) => (
+        <span key={type}>
+          {/* Drawn with the same classes as the real lines, so the key always matches them. */}
+          <svg className={`legend-line graph-edge type-${type.toLowerCase()}`} viewBox="0 0 22 8" aria-hidden>
+            <path d="M1 4 H21" />
+          </svg>
+          {label}
         </span>
       ))}
     </div>
@@ -352,7 +382,7 @@ function GraphModal({
         </svg>
 
         <div className="graph-foot">
-          <Legend columns={layout.columns} />
+          <Legend columns={layout.columns} edgeTypes={layout.edgeTypes} />
           <span className="graph-hint">Drag to move · scroll to zoom · Esc to close</span>
         </div>
       </div>

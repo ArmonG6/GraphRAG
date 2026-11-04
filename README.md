@@ -84,8 +84,9 @@ is still Private), and set it back to Private afterwards: anyone with the URL ca
 ### Run on real data
 
 Topic questions such as "Who worked on Jira API token authentication?" can be answered from the
-ingested repo through Neo4j. Person and expert questions still need components and expertise
-scores, which are not built yet. For a complete setup from scratch, with every command, see
+ingested repo through Neo4j, and so can expert and person questions such as "Who is the expert on
+the checker component?" and "What has Preslav worked on?", from expertise scores per component.
+For a complete setup from scratch, with every command, see
 [`docs/local-setup.md`](docs/local-setup.md).
 
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
@@ -96,10 +97,12 @@ scores, which are not built yet. For a complete setup from scratch, with every c
    ```
    python -m ingestion.embed_commits
    ```
-4. Load the data into Neo4j with the graph loader (`feature/neo4j-import`), then create and check
-   the vector index:
+4. Load the data into Neo4j with the graph loader, then create and check the vector index, and
+   score who knows each component:
    ```
+   python ingestion/sync_github_graph.py
    python -m ingestion.neo4j_setup
+   python -m ingestion.expertise
    ```
 5. Check one topic search, printing every stage up to the answer:
    ```
@@ -127,11 +130,11 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 ## Status
 
 - Working: Postgres schema, GitHub ingestion with identity matching, pull request, review and
-  comment ingestion, LLM commit enrichment (tested on todocheck), commit embeddings with topic search
-  over Neo4j, the question-answering pipeline, and the chat UI talking to it through `POST /chat`.
-- In progress: Neo4j graph loader (`feature/neo4j-import`).
-- Planned: components and expertise scoring (needed for person and expert questions on real data),
-  loading pull requests and reviews into Neo4j, documentation and Jira ingestion.
+  comment ingestion, LLM commit enrichment (tested on todocheck), the Neo4j graph loader (pull
+  requests included), commit embeddings with topic search over Neo4j, expertise scores per component
+  with expert, contributor and person lookups over Neo4j, the question-answering pipeline, and the
+  chat UI talking to it through `POST /chat`.
+- Planned: pull request summaries and search, documentation and Jira ingestion.
 
 ## Team
 

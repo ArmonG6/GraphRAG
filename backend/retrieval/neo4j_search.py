@@ -7,7 +7,8 @@ This module fills the CommitHit contract from it:
   contributor_id  "github:<GitHub user id>" when the commit is linked to a GitHub account,
                   "email:<address>" when it is not (the name is still shown)
   file_key        "<owner/repo>:<path>"
-  component_key   "<owner/repo>:<top-level folder>"; files at the repo root have no component
+  component_key   "<owner/repo>:<top-level folder>"; files at the repo root belong to "(root)"
+                  (retrieval/components.py, the rule the expertise scores use too)
 Merge commits (2+ parents) are skipped: they repeat other commits' work and credit the merger.
 """
 
@@ -22,7 +23,9 @@ from neo4j import READ_ACCESS, Driver
 from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME
 from retrieval.backend import get_graph_driver
-from retrieval.models import CommitHit, ContributorRef
+from retrieval.components import component_keys
+from retrieval.models import CommitHit, CommitRef
+from retrieval.people import contributor_for
 
 log = logging.getLogger(__name__)
 
@@ -55,37 +58,7 @@ class EmbeddingModelMismatch(RuntimeError):
 
 # --- Mapping the team's graph onto the contract ----------------------------------------
 
-def top_folder(path: str) -> str | None:
-    """'issuetracker/internal/jira/jira.go' -> 'issuetracker'; 'README.md' -> None (repo root)."""
-    path = path.replace("\\", "/").strip("/")
-    return path.split("/", 1)[0] if "/" in path else None
-
-
-def component_keys(repo: str, paths: list[str]) -> list[str]:
-    return sorted({f"{repo}:{folder}" for folder in map(top_folder, paths) if folder})
-
-
-def contributor_for(row: dict[str, Any]) -> ContributorRef:
-    """Linked GitHub user if there is one, otherwise the raw git author (identified by email)."""
-    if row.get("user_id") is not None:
-        login = row.get("login")
-        return ContributorRef(
-            contributor_id=f"github:{row['user_id']}",
-            display_name=row.get("user_name") or login or row.get("author_name") or "Unknown author",
-            github_login=login,
-            is_bot=row.get("user_type") == "Bot" or (login or "").endswith("[bot]"),
-        )
-    email = (row.get("author_email") or "").strip().lower()
-    name = (row.get("author_name") or "").strip()
-    return ContributorRef(
-        contributor_id=f"email:{email}" if email else f"name:{name or 'unknown'}",
-        display_name=name or email or "Unknown author",
-        github_login=None,
-        is_bot=name.endswith("[bot]"),
-    )
-
-
-def _to_datetime(value: Any) -> datetime | None:
+def to_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
     if hasattr(value, "to_native"):  # neo4j.time.DateTime
@@ -93,26 +66,38 @@ def _to_datetime(value: Any) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def to_commit_hit(row: dict[str, Any]) -> CommitHit | None:
-    """One search result row -> CommitHit. Returns None for a row too incomplete to show."""
-    committed_at = _to_datetime(row.get("committed_at"))
+def _commit_fields(row: dict[str, Any]) -> dict[str, Any] | None:
+    committed_at = to_datetime(row.get("committed_at"))
     if not row.get("sha") or committed_at is None:
         return None
     repo = row["repo"]
     paths = sorted(p.replace("\\", "/") for p in (row.get("paths") or []))
-    return CommitHit(
-        sha=row["sha"],
-        repo=repo,
-        message=row.get("message") or "",
-        summary=row.get("summary") or None,
-        committed_at=committed_at,
-        author=contributor_for(row),
-        additions=max(int(row.get("additions") or 0), 0),
-        deletions=max(int(row.get("deletions") or 0), 0),
-        file_keys=[f"{repo}:{p}" for p in paths],
-        component_keys=component_keys(repo, paths),
-        similarity=min(max(float(row["score"]), 0.0), 1.0),  # guard against 1.0000001
-    )
+    return {
+        "sha": row["sha"],
+        "repo": repo,
+        "message": row.get("message") or "",
+        "summary": row.get("summary") or None,
+        "committed_at": committed_at,
+        "author": contributor_for(row),
+        "additions": max(int(row.get("additions") or 0), 0),
+        "deletions": max(int(row.get("deletions") or 0), 0),
+        "file_keys": [f"{repo}:{p}" for p in paths],
+        "component_keys": component_keys(repo, paths),
+    }
+
+
+def to_commit_ref(row: dict[str, Any]) -> CommitRef | None:
+    """One commit row (the columns SEARCH_COMMITS returns, without score) -> CommitRef, or None if incomplete."""
+    fields = _commit_fields(row)
+    return CommitRef(**fields) if fields else None
+
+
+def to_commit_hit(row: dict[str, Any]) -> CommitHit | None:
+    """One search result row -> CommitHit. Returns None for a row too incomplete to show."""
+    fields = _commit_fields(row)
+    if fields is None:
+        return None
+    return CommitHit(**fields, similarity=min(max(float(row["score"]), 0.0), 1.0))  # guard against 1.0000001
 
 
 def _split_component(component: str | None, repo: str | None) -> tuple[str | None, str | None]:

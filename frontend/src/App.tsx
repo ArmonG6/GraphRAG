@@ -189,6 +189,14 @@ function ChipLabel({ citation }: { citation: Citation }) {
       return <>#{citation.ref_id.split("#").pop()}</>;
     case "row":
       return <>{citation.label.replace(/^Row/, "row ")}</>;
+    case "component":
+      // Named, like a commit's short SHA: several folder icons in a row couldn't be told apart.
+      return (
+        <>
+          <ChipIcon kind="component" />
+          {citation.title || citation.ref_id.split(":").pop()}
+        </>
+      );
     default:
       return <ChipIcon kind={citation.kind} />;
   }
