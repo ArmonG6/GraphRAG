@@ -31,6 +31,9 @@ export interface ChatGroup {
   pinned?: boolean;
 }
 
+/** Deleted chats are removed for good this many days after they were deleted. */
+export const DELETED_KEPT_DAYS = 30;
+
 const STORAGE_KEY = "contribution-intelligence.chats.v1";
 const TITLE_MAX = 80;
 const MINUTE = 60 * 1000;
@@ -57,7 +60,7 @@ export function loadChats(): Chat[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw !== null) {
       const chats: unknown = JSON.parse(raw);
-      if (Array.isArray(chats)) return chats as Chat[];
+      if (Array.isArray(chats)) return withoutExpired(chats as Chat[]);
     }
   } catch {
     // Storage blocked, or the saved data can't be read: start from the examples.
@@ -71,6 +74,23 @@ export function saveChats(chats: Chat[]): void {
   } catch {
     // Storage full or blocked: the history still works until the page is reloaded.
   }
+}
+
+/** Deleted chats, most recently deleted first. */
+export function deletedChats(chats: Chat[]): Chat[] {
+  return chats.filter((chat) => chat.deletedAt).sort((a, b) => (b.deletedAt ?? "").localeCompare(a.deletedAt ?? ""));
+}
+
+/** Whole days left before a deleted chat is removed for good (at least 1). */
+export function daysUntilRemoved(chat: Chat, now = Date.now()): number {
+  if (!chat.deletedAt) return DELETED_KEPT_DAYS;
+  const left = Date.parse(chat.deletedAt) + DELETED_KEPT_DAYS * DAY - now;
+  return Math.max(1, Math.ceil(left / DAY));
+}
+
+// Drops chats deleted more than DELETED_KEPT_DAYS ago: the soft delete becomes permanent.
+function withoutExpired(chats: Chat[], now = Date.now()): Chat[] {
+  return chats.filter((chat) => !chat.deletedAt || now - Date.parse(chat.deletedAt) < DELETED_KEPT_DAYS * DAY);
 }
 
 /** Whether a chat's title or any of its questions contains the search text. */

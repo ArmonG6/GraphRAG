@@ -11,6 +11,9 @@ const SUGGESTIONS = ["What did Ada work on?", "Who is the expert on billing?", "
 // Narrower than this, the chat history opens over the chat instead of beside it.
 const WIDE_SCREEN = "(min-width: 900px)";
 
+// How long "Chat deleted · Undo" stays up.
+const UNDO_MS = 6000;
+
 function isWideScreen() {
   return window.matchMedia?.(WIDE_SCREEN).matches ?? true;
 }
@@ -35,6 +38,8 @@ export default function App() {
   // The newest answer, which types itself out; answers reopened from the history show at once.
   const [freshId, setFreshId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
+  // The chat just deleted, while its Undo is offered. wasOpen: Undo reopens it.
+  const [undo, setUndo] = useState<{ chatId: string; wasOpen: boolean } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const active = chats.find((chat) => chat.id === activeId && !chat.deletedAt) ?? null;
@@ -48,6 +53,12 @@ export default function App() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, loading]);
+
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [undo]);
 
   // Called while an answer types out, so the newest text stays in view.
   const scrollToBottom = useCallback(() => {
@@ -95,9 +106,37 @@ export default function App() {
     }
   }
 
+  function changeChat(id: string, change: (chat: Chat) => Partial<Chat>) {
+    setChats((prev) => prev.map((chat) => (chat.id === id ? { ...chat, ...change(chat) } : chat)));
+  }
+
   // Pinning doesn't count as activity: the chat keeps its place by date when unpinned.
   function togglePin(id: string) {
-    setChats((prev) => prev.map((chat) => (chat.id === id ? { ...chat, pinned: !chat.pinned } : chat)));
+    changeChat(id, (chat) => ({ pinned: !chat.pinned }));
+  }
+
+  // Soft delete: the chat is only marked deleted, and can be restored until it expires.
+  function deleteChat(id: string) {
+    changeChat(id, () => ({ deletedAt: new Date().toISOString() }));
+    const wasOpen = id === activeId;
+    if (wasOpen) setActiveId(null);
+    setUndo({ chatId: id, wasOpen });
+  }
+
+  function restoreChat(id: string) {
+    changeChat(id, () => ({ deletedAt: null }));
+    setUndo((current) => (current?.chatId === id ? null : current));
+  }
+
+  function deleteForever(id: string) {
+    setChats((prev) => prev.filter((chat) => chat.id !== id));
+    setUndo((current) => (current?.chatId === id ? null : current));
+  }
+
+  function undoDelete() {
+    if (!undo) return;
+    restoreChat(undo.chatId);
+    if (undo.wasOpen) setActiveId(undo.chatId);
   }
 
   function closeSidebarOnNarrowScreen() {
@@ -137,6 +176,9 @@ export default function App() {
             onSelect={openChat}
             onNewChat={startNewChat}
             onTogglePin={togglePin}
+            onDelete={deleteChat}
+            onRestore={restoreChat}
+            onDeleteForever={deleteForever}
           />
           <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden />
         </>
@@ -230,6 +272,13 @@ export default function App() {
           </form>
         </div>
       </div>
+
+      {undo && (
+        <div className="toast" role="status">
+          <span>Chat deleted</span>
+          <button onClick={undoDelete}>Undo</button>
+        </div>
+      )}
     </div>
   );
 }

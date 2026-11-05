@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { groupChats, matchesSearch, type Chat } from "./api/chats";
+import {
+  DELETED_KEPT_DAYS,
+  daysUntilRemoved,
+  deletedChats,
+  groupChats,
+  matchesSearch,
+  type Chat,
+} from "./api/chats";
 import Icon from "./Icon";
 
 interface Props {
@@ -8,18 +15,34 @@ interface Props {
   onSelect: (id: string) => void;
   onNewChat: () => void;
   onTogglePin: (id: string) => void;
+  onDelete: (id: string) => void;
+  onRestore: (id: string) => void;
+  onDeleteForever: (id: string) => void;
 }
 
 const moreButtonId = (chatId: string) => `chat-more-${chatId}`;
 
-export default function Sidebar({ chats, activeId, onSelect, onNewChat, onTogglePin }: Props) {
+export default function Sidebar({
+  chats,
+  activeId,
+  onSelect,
+  onNewChat,
+  onTogglePin,
+  onDelete,
+  onRestore,
+  onDeleteForever,
+}: Props) {
   const [query, setQuery] = useState("");
   // The chat whose options menu is open, if any.
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [showDeleted, setShowDeleted] = useState(false);
+  // The deleted chat asking "Delete forever?", if any.
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const groups = useMemo(
     () => groupChats(chats.filter((chat) => !chat.deletedAt && matchesSearch(chat, query))),
     [chats, query],
   );
+  const deleted = useMemo(() => deletedChats(chats), [chats]);
 
   // An open menu closes on a click anywhere else, or on Escape (which returns focus to its button).
   useEffect(() => {
@@ -107,6 +130,17 @@ export default function Sidebar({ chats, activeId, onSelect, onNewChat, onToggle
                           <Icon name={chat.pinned ? "unpin" : "pin"} />
                           {chat.pinned ? "Unpin" : "Pin"}
                         </button>
+                        <button
+                          role="menuitem"
+                          className="danger"
+                          onClick={() => {
+                            onDelete(chat.id);
+                            setMenuFor(null);
+                          }}
+                        >
+                          <Icon name="trash" />
+                          Delete
+                        </button>
                       </div>
                     )}
                   </li>
@@ -122,6 +156,73 @@ export default function Sidebar({ chats, activeId, onSelect, onNewChat, onToggle
           </p>
         )}
       </div>
+
+      {deleted.length > 0 && (
+        <section className="deleted">
+          <button className="deleted-toggle" aria-expanded={showDeleted} onClick={() => setShowDeleted((s) => !s)}>
+            <Icon name="trash" />
+            Recently deleted
+            <span className="deleted-count">{deleted.length}</span>
+            <Icon name="chevron" />
+          </button>
+
+          {showDeleted && (
+            <div className="deleted-panel">
+              <p className="deleted-note">Deleted chats are removed for good after {DELETED_KEPT_DAYS} days.</p>
+              <ul>
+                {deleted.map((chat) =>
+                  confirmId === chat.id ? (
+                    <li key={chat.id} className="deleted-row confirming">
+                      <span className="deleted-confirm">Delete “{chat.title}” forever? This can’t be undone.</span>
+                      <div className="deleted-confirm-actions">
+                        <button
+                          className="danger"
+                          onClick={() => {
+                            onDeleteForever(chat.id);
+                            setConfirmId(null);
+                          }}
+                        >
+                          Delete forever
+                        </button>
+                        <button autoFocus onClick={() => setConfirmId(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </li>
+                  ) : (
+                    <li key={chat.id} className="deleted-row">
+                      <div className="deleted-text">
+                        <span className="deleted-title" title={chat.title}>
+                          {chat.title}
+                        </span>
+                        <span className="deleted-days">
+                          {daysUntilRemoved(chat) === 1 ? "1 day left" : `${daysUntilRemoved(chat)} days left`}
+                        </span>
+                      </div>
+                      <button
+                        className="deleted-action"
+                        title="Restore"
+                        aria-label={`Restore "${chat.title}"`}
+                        onClick={() => onRestore(chat.id)}
+                      >
+                        <Icon name="restore" />
+                      </button>
+                      <button
+                        className="deleted-action danger"
+                        title="Delete forever"
+                        aria-label={`Delete "${chat.title}" forever`}
+                        onClick={() => setConfirmId(chat.id)}
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    </li>
+                  ),
+                )}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
     </nav>
   );
 }
