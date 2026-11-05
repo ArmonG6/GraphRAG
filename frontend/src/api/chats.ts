@@ -27,6 +27,8 @@ export interface Chat {
 export interface ChatGroup {
   label: string;
   chats: Chat[];
+  /** The group of pinned chats, listed first. */
+  pinned?: boolean;
 }
 
 const STORAGE_KEY = "contribution-intelligence.chats.v1";
@@ -81,8 +83,11 @@ export function matchesSearch(chat: Chat, query: string): boolean {
   );
 }
 
-/** Chats by their last message, newest first: Today, Yesterday, Previous 7 days, Previous 30 days, Older. */
-export function groupByDate(chats: Chat[], now = new Date()): ChatGroup[] {
+/**
+ * Pinned chats first, then the others by their last message: Today, Yesterday, Previous 7 days,
+ * Previous 30 days, Older. Newest first within each group; empty groups are left out.
+ */
+export function groupChats(chats: Chat[], now = new Date()): ChatGroup[] {
   const dayStart = (daysAgo: number) =>
     new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).getTime();
   const starts: [string, number][] = [
@@ -92,13 +97,18 @@ export function groupByDate(chats: Chat[], now = new Date()): ChatGroup[] {
     ["Previous 30 days", dayStart(30)],
     ["Older", -Infinity],
   ];
-  const groups = starts.map(([label]): ChatGroup => ({ label, chats: [] }));
+  const pinned: ChatGroup = { label: "Pinned", chats: [], pinned: true };
+  const byDate = starts.map(([label]): ChatGroup => ({ label, chats: [] }));
   for (const chat of [...chats].sort(newestFirst)) {
+    if (chat.pinned) {
+      pinned.chats.push(chat);
+      continue;
+    }
     const at = Date.parse(chat.updatedAt);
     const i = starts.findIndex(([, start]) => at >= start);
-    groups[i === -1 ? groups.length - 1 : i].chats.push(chat);
+    byDate[i === -1 ? byDate.length - 1 : i].chats.push(chat);
   }
-  return groups.filter((group) => group.chats.length > 0);
+  return [pinned, ...byDate].filter((group) => group.chats.length > 0);
 }
 
 function newestFirst(a: Chat, b: Chat): number {

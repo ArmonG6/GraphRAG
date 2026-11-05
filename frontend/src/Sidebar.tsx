@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { groupByDate, matchesSearch, type Chat } from "./api/chats";
+import { useEffect, useMemo, useState } from "react";
+import { groupChats, matchesSearch, type Chat } from "./api/chats";
 import Icon from "./Icon";
 
 interface Props {
@@ -7,14 +7,39 @@ interface Props {
   activeId: string | null;
   onSelect: (id: string) => void;
   onNewChat: () => void;
+  onTogglePin: (id: string) => void;
 }
 
-export default function Sidebar({ chats, activeId, onSelect, onNewChat }: Props) {
+const moreButtonId = (chatId: string) => `chat-more-${chatId}`;
+
+export default function Sidebar({ chats, activeId, onSelect, onNewChat, onTogglePin }: Props) {
   const [query, setQuery] = useState("");
+  // The chat whose options menu is open, if any.
+  const [menuFor, setMenuFor] = useState<string | null>(null);
   const groups = useMemo(
-    () => groupByDate(chats.filter((chat) => !chat.deletedAt && matchesSearch(chat, query))),
+    () => groupChats(chats.filter((chat) => !chat.deletedAt && matchesSearch(chat, query))),
     [chats, query],
   );
+
+  // An open menu closes on a click anywhere else, or on Escape (which returns focus to its button).
+  useEffect(() => {
+    if (!menuFor) return;
+    const chatId = menuFor;
+    function onPointerDown(e: PointerEvent) {
+      if (!(e.target instanceof Element && e.target.closest(".chat-row.menu-open"))) setMenuFor(null);
+    }
+    function onKeyDown(e: globalThis.KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      setMenuFor(null);
+      document.getElementById(moreButtonId(chatId))?.focus();
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuFor]);
 
   return (
     <nav className="sidebar" aria-label="Chat history">
@@ -37,20 +62,56 @@ export default function Sidebar({ chats, activeId, onSelect, onNewChat }: Props)
       <div className="sidebar-list">
         {groups.map((group) => (
           <section key={group.label} className="chat-group">
-            <h2>{group.label}</h2>
+            <h2>
+              {group.pinned && <Icon name="pin" />}
+              {group.label}
+            </h2>
             <ul>
-              {group.chats.map((chat) => (
-                <li key={chat.id}>
-                  <button
-                    className={`chat-item${chat.id === activeId ? " active" : ""}`}
-                    aria-current={chat.id === activeId ? "page" : undefined}
-                    title={chat.title}
-                    onClick={() => onSelect(chat.id)}
+              {group.chats.map((chat) => {
+                const isActive = chat.id === activeId;
+                const menuOpen = chat.id === menuFor;
+                return (
+                  <li
+                    key={chat.id}
+                    className={`chat-row${isActive ? " active" : ""}${menuOpen ? " menu-open" : ""}`}
                   >
-                    {chat.title}
-                  </button>
-                </li>
-              ))}
+                    <button
+                      className="chat-item"
+                      aria-current={isActive ? "page" : undefined}
+                      title={chat.title}
+                      onClick={() => onSelect(chat.id)}
+                    >
+                      {chat.title}
+                    </button>
+                    <button
+                      id={moreButtonId(chat.id)}
+                      className="chat-more"
+                      aria-label={`Options for "${chat.title}"`}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      title="Options"
+                      onClick={() => setMenuFor(menuOpen ? null : chat.id)}
+                    >
+                      <Icon name="more" />
+                    </button>
+                    {menuOpen && (
+                      <div className="chat-menu" role="menu" aria-label={`Options for "${chat.title}"`}>
+                        <button
+                          role="menuitem"
+                          autoFocus
+                          onClick={() => {
+                            onTogglePin(chat.id);
+                            setMenuFor(null);
+                          }}
+                        >
+                          <Icon name={chat.pinned ? "unpin" : "pin"} />
+                          {chat.pinned ? "Unpin" : "Pin"}
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         ))}

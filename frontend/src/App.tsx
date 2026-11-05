@@ -95,6 +95,11 @@ export default function App() {
     }
   }
 
+  // Pinning doesn't count as activity: the chat keeps its place by date when unpinned.
+  function togglePin(id: string) {
+    setChats((prev) => prev.map((chat) => (chat.id === id ? { ...chat, pinned: !chat.pinned } : chat)));
+  }
+
   function closeSidebarOnNarrowScreen() {
     if (!isWideScreen()) setSidebarOpen(false);
   }
@@ -126,7 +131,13 @@ export default function App() {
     <div className={`app${sidebarOpen ? " sidebar-open" : ""}`}>
       {sidebarOpen && (
         <>
-          <Sidebar chats={chats} activeId={active?.id ?? null} onSelect={openChat} onNewChat={startNewChat} />
+          <Sidebar
+            chats={chats}
+            activeId={active?.id ?? null}
+            onSelect={openChat}
+            onNewChat={startNewChat}
+            onTogglePin={togglePin}
+          />
           <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden />
         </>
       )}

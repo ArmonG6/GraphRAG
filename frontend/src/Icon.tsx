@@ -15,6 +15,15 @@ const ICONS = {
       <path d="M6 2.75v10.5" />
     </>
   ),
+  more: (
+    <>
+      <circle cx="3.5" cy="8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  pin: <path d="M5.5 2h5M6.5 2v4.25L4.5 9h7L9.5 6.25V2M8 9v5" />,
+  unpin: <path d="M5.5 2h5M6.5 2v4.25L4.5 9h7L9.5 6.25V2M8 9v5M2.5 2.5l11 11" />,
 } satisfies Record<string, ReactElement>;
 
 export type IconName = keyof typeof ICONS;

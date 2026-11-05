@@ -252,6 +252,9 @@ textarea {
 }
 
 .chat-group h2 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   margin: 14px 10px 4px;
   font-size: 11px;
   font-weight: 700;
@@ -260,10 +263,21 @@ textarea {
   color: var(--text-muted);
 }
 
+.chat-group h2 .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.75;
+}
+
 .chat-group ul {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* One chat: its title, plus a "⋯" options button that shows on hover, on focus and on the open chat. */
+.chat-row {
+  position: relative;
 }
 
 .chat-item {
@@ -283,19 +297,106 @@ textarea {
   cursor: pointer;
 }
 
-.chat-item:hover {
+.chat-row:hover .chat-item {
   background: #ececee;
 }
 
-.chat-item:focus-visible {
+.chat-row.active .chat-item {
+  background: var(--surface);
+  border-left-color: var(--red);
+  font-weight: 600;
+}
+
+.chat-item:focus-visible,
+.chat-more:focus-visible,
+.chat-menu button:focus-visible {
   outline: 2px solid var(--red);
   outline-offset: -2px;
 }
 
-.chat-item.active {
+.chat-more {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.chat-more:hover,
+.chat-more[aria-expanded="true"] {
+  background: var(--border);
+  color: var(--text);
+}
+
+.chat-row:hover .chat-more,
+.chat-row:focus-within .chat-more,
+.chat-row.active .chat-more,
+.chat-row.menu-open .chat-more {
+  opacity: 1;
+}
+
+/* Room for the button, so it never covers the title. */
+.chat-row:hover .chat-item,
+.chat-row:focus-within .chat-item,
+.chat-row.active .chat-item,
+.chat-row.menu-open .chat-item {
+  padding-right: 34px;
+}
+
+/* Touch screens have no hover: always show the button. */
+@media (hover: none) {
+  .chat-more {
+    opacity: 1;
+  }
+
+  .chat-item {
+    padding-right: 34px;
+  }
+}
+
+.chat-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 4px;
+  z-index: 5;
+  min-width: 160px;
+  padding: 4px;
   background: var(--surface);
-  border-left-color: var(--red);
-  font-weight: 600;
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(24, 24, 27, 0.12);
+}
+
+.chat-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-menu button:hover {
+  background: var(--surface-muted);
+}
+
+.chat-menu .icon {
+  color: var(--text-muted);
 }
 
 .sidebar-empty {
