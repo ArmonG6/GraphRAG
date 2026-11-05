@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatCount, timeAgo, type Repo } from "./api/repos";
+import { STAGES, formatCount, ingestionPercent, timeAgo, type Repo } from "./api/repos";
 import Icon from "./Icon";
 
 interface Props {
@@ -7,9 +7,12 @@ interface Props {
   /** "owner/name", or null for all repositories. */
   selected: string | null;
   onSelect: (repo: string | null) => void;
+  onAdd: () => void;
+  /** Opens the ingestion card of a repository that is ingesting or failed. */
+  onShowProgress: (fullName: string) => void;
 }
 
-function RepoName({ fullName }: { fullName: string }) {
+export function RepoName({ fullName }: { fullName: string }) {
   const [owner, name] = fullName.includes("/") ? fullName.split("/", 2) : ["", fullName];
   return (
     <>
@@ -20,7 +23,7 @@ function RepoName({ fullName }: { fullName: string }) {
 }
 
 /** The header's repository picker: which repository questions are about. */
-export default function RepoPicker({ repos, selected, onSelect }: Props) {
+export default function RepoPicker({ repos, selected, onSelect, onAdd, onShowProgress }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -62,6 +65,9 @@ export default function RepoPicker({ repos, selected, onSelect }: Props) {
     buttonRef.current?.focus();
   }
 
+  const readyCount = repos.filter((r) => r.status === "ready").length;
+  const busy = repos.some((r) => r.status === "ingesting");
+
   return (
     <div className="repo-picker" ref={rootRef}>
       <button
@@ -76,6 +82,7 @@ export default function RepoPicker({ repos, selected, onSelect }: Props) {
         <span className="repo-button-label">
           {selected ? <RepoName fullName={selected} /> : <span className="repo-name">All repositories</span>}
         </span>
+        {busy && <span className="repo-busy" title="A repository is being ingested" />}
         <Icon name="chevron" />
       </button>
 
@@ -101,7 +108,7 @@ export default function RepoPicker({ repos, selected, onSelect }: Props) {
                   <span className="repo-option-name">
                     <span className="repo-name">All repositories</span>
                   </span>
-                  <span className="repo-option-meta">Ask across all {repos.length} repositories</span>
+                  <span className="repo-option-meta">Ask across all {readyCount} ready repositories</span>
                 </span>
                 {selected === null && <Icon name="check" />}
               </button>
@@ -109,29 +116,50 @@ export default function RepoPicker({ repos, selected, onSelect }: Props) {
 
             {shown.map((repo) => {
               const isSelected = repo.fullName === selected;
+              const stage = repo.ingestion ? STAGES[repo.ingestion.stage]?.label : undefined;
               return (
                 <button
                   key={repo.fullName}
-                  className="repo-option"
+                  className={`repo-option ${repo.status}`}
                   aria-current={isSelected}
-                  title={repo.description}
-                  onClick={() => choose(repo.fullName)}
+                  title={repo.status === "ready" ? repo.description : "Show the ingestion"}
+                  onClick={() => {
+                    if (repo.status === "ready") {
+                      choose(repo.fullName);
+                    } else {
+                      setOpen(false);
+                      onShowProgress(repo.fullName);
+                    }
+                  }}
                 >
-                  <Icon name="repo" />
+                  <Icon name={repo.status === "failed" ? "alert" : "repo"} />
                   <span className="repo-option-text">
                     <span className="repo-option-name">
                       <RepoName fullName={repo.fullName} />
                     </span>
-                    <span className="repo-option-meta">
-                      {[
-                        repo.language,
-                        formatCount(repo.commits, "commit"),
-                        formatCount(repo.pullRequests, "PR"),
-                        repo.lastSyncedAt ? `synced ${timeAgo(repo.lastSyncedAt)}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
+                    {repo.status === "ingesting" ? (
+                      <>
+                        <span className="repo-option-meta">
+                          Ingesting · {stage} · {ingestionPercent(repo)}%
+                        </span>
+                        <span className="progress thin" aria-hidden>
+                          <span style={{ width: `${ingestionPercent(repo)}%` }} />
+                        </span>
+                      </>
+                    ) : repo.status === "failed" ? (
+                      <span className="repo-option-meta">Stopped at “{stage}” · show details</span>
+                    ) : (
+                      <span className="repo-option-meta">
+                        {[
+                          repo.language,
+                          formatCount(repo.commits, "commit"),
+                          formatCount(repo.pullRequests, "PR"),
+                          repo.lastSyncedAt ? `synced ${timeAgo(repo.lastSyncedAt)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    )}
                   </span>
                   {isSelected && <Icon name="check" />}
                 </button>
@@ -142,7 +170,13 @@ export default function RepoPicker({ repos, selected, onSelect }: Props) {
           </div>
 
           <div className="repo-footer">
-            <button className="repo-add" disabled title="Coming next: add a repository and watch it being ingested">
+            <button
+              className="repo-add"
+              onClick={() => {
+                setOpen(false);
+                onAdd();
+              }}
+            >
               <Icon name="plus" />
               Add repository
             </button>

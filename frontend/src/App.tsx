@@ -1,18 +1,39 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { askQuestion } from "./api/client";
 import { loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
-import { formatCount, listRepos, loadSelectedRepo, saveSelectedRepo, suggestionsFor } from "./api/repos";
+import {
+  advanceIngestion,
+  formatCount,
+  loadRepos,
+  loadSelectedRepo,
+  newRepo,
+  retryIngestion,
+  saveRepos,
+  saveSelectedRepo,
+  suggestionsFor,
+  type RepoStatus,
+} from "./api/repos";
 import type { ChatTurn } from "./api/types";
+import AddRepoDialog from "./AddRepoDialog";
 import AssistantMessage from "./AssistantMessage";
 import Icon from "./Icon";
+import IngestionProgress from "./IngestionProgress";
 import RepoPicker from "./RepoPicker";
 import Sidebar from "./Sidebar";
 
 // Narrower than this, the chat history opens over the chat instead of beside it.
 const WIDE_SCREEN = "(min-width: 900px)";
 
-// How long "Chat deleted · Undo" stays up.
-const UNDO_MS = 6000;
+// How long a message at the bottom ("Chat deleted · Undo") stays up.
+const TOAST_MS = 6000;
+
+// How often the simulated ingestion moves on.
+const INGESTION_TICK_MS = 250;
+
+// A short message above the composer, with one action.
+type Toast =
+  | { kind: "deleted"; chatId: string; wasOpen: boolean } // Undo restores the chat, and reopens it if it was open
+  | { kind: "ready"; repo: string }; // a repository finished ingesting: switch to it
 
 function isWideScreen() {
   return window.matchMedia?.(WIDE_SCREEN).matches ?? true;
@@ -38,11 +59,14 @@ export default function App() {
   // The newest answer, which types itself out; answers reopened from the history show at once.
   const [freshId, setFreshId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
-  // The chat just deleted, while its Undo is offered. wasOpen: Undo reopens it.
-  const [undo, setUndo] = useState<{ chatId: string; wasOpen: boolean } | null>(null);
-  const [repos] = useState(listRepos);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [repos, setRepos] = useState(loadRepos);
   // The repository new questions are about: null for all of them.
   const [selectedRepo, setSelectedRepo] = useState<string | null>(loadSelectedRepo);
+  const [addingRepo, setAddingRepo] = useState(false);
+  // The repository whose ingestion card is showing, if any.
+  const [progressFor, setProgressFor] = useState<string | null>(null);
+  const lastStatus = useRef(new Map<string, RepoStatus>(repos.map((r) => [r.fullName, r.status])));
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const active = chats.find((chat) => chat.id === activeId && !chat.deletedAt) ?? null;
@@ -58,14 +82,38 @@ export default function App() {
   }, [selectedRepo]);
 
   useEffect(() => {
+    saveRepos(repos);
+  }, [repos]);
+
+  // The simulated ingestion: runs while any repository is ingesting.
+  const ingesting = repos.some((r) => r.status === "ingesting");
+  useEffect(() => {
+    if (!ingesting) return;
+    const timer = setInterval(
+      () => setRepos((prev) => prev.map((r) => advanceIngestion(r, INGESTION_TICK_MS))),
+      INGESTION_TICK_MS,
+    );
+    return () => clearInterval(timer);
+  }, [ingesting]);
+
+  // A repository that just finished says so, unless its card is already showing that.
+  useEffect(() => {
+    for (const repo of repos) {
+      const finished = lastStatus.current.get(repo.fullName) === "ingesting" && repo.status === "ready";
+      if (finished && repo.fullName !== progressFor) setToast({ kind: "ready", repo: repo.fullName });
+    }
+    lastStatus.current = new Map(repos.map((r) => [r.fullName, r.status]));
+  }, [repos, progressFor]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, loading]);
 
   useEffect(() => {
-    if (!undo) return;
-    const timer = setTimeout(() => setUndo(null), UNDO_MS);
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), TOAST_MS);
     return () => clearTimeout(timer);
-  }, [undo]);
+  }, [toast]);
 
   // Called while an answer types out, so the newest text stays in view.
   const scrollToBottom = useCallback(() => {
@@ -129,23 +177,46 @@ export default function App() {
     changeChat(id, () => ({ deletedAt: new Date().toISOString() }));
     const wasOpen = id === activeId;
     if (wasOpen) setActiveId(null);
-    setUndo({ chatId: id, wasOpen });
+    setToast({ kind: "deleted", chatId: id, wasOpen });
+  }
+
+  function clearDeletedToast(chatId: string) {
+    setToast((current) => (current?.kind === "deleted" && current.chatId === chatId ? null : current));
   }
 
   function restoreChat(id: string) {
     changeChat(id, () => ({ deletedAt: null }));
-    setUndo((current) => (current?.chatId === id ? null : current));
+    clearDeletedToast(id);
   }
 
   function deleteForever(id: string) {
     setChats((prev) => prev.filter((chat) => chat.id !== id));
-    setUndo((current) => (current?.chatId === id ? null : current));
+    clearDeletedToast(id);
   }
 
-  function undoDelete() {
-    if (!undo) return;
-    restoreChat(undo.chatId);
-    if (undo.wasOpen) setActiveId(undo.chatId);
+  function onToastAction() {
+    if (toast?.kind === "deleted") {
+      restoreChat(toast.chatId);
+      if (toast.wasOpen) setActiveId(toast.chatId);
+    } else if (toast?.kind === "ready") {
+      chooseRepo(toast.repo);
+    }
+    setToast(null);
+  }
+
+  function addRepo(fullName: string) {
+    setRepos((prev) => [...prev, newRepo(fullName)]);
+    setAddingRepo(false);
+    setProgressFor(fullName);
+  }
+
+  function retryRepo(fullName: string) {
+    setRepos((prev) => prev.map((r) => (r.fullName === fullName ? retryIngestion(r) : r)));
+  }
+
+  function askAboutRepo(fullName: string) {
+    chooseRepo(fullName);
+    setProgressFor(null);
   }
 
   function closeSidebarOnNarrowScreen() {
@@ -173,7 +244,7 @@ export default function App() {
 
   function emptyRepoLine() {
     const repo = repos.find((r) => r.fullName === selectedRepo);
-    if (!repo) return <>Asking about all {repos.length} repositories</>;
+    if (!repo) return <>Asking about all {repos.filter((r) => r.status === "ready").length} ready repositories</>;
     return (
       <>
         Asking about <b>{repo.fullName}</b>: {formatCount(repo.commits, "commit")},{" "}
@@ -193,6 +264,8 @@ export default function App() {
       send(input);
     }
   }
+
+  const progressRepo = repos.find((r) => r.fullName === progressFor);
 
   return (
     <div className={`app${sidebarOpen ? " sidebar-open" : ""}`}>
@@ -229,7 +302,13 @@ export default function App() {
             <h1>Contribution Intelligence</h1>
             <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>
           </div>
-          <RepoPicker repos={repos} selected={selectedRepo} onSelect={chooseRepo} />
+          <RepoPicker
+            repos={repos}
+            selected={selectedRepo}
+            onSelect={chooseRepo}
+            onAdd={() => setAddingRepo(true)}
+            onShowProgress={setProgressFor}
+          />
           {!sidebarOpen && (
             <button className="new-chat" onClick={startNewChat} disabled={!active}>
               <span aria-hidden>+</span> New chat
@@ -307,11 +386,28 @@ export default function App() {
         </div>
       </div>
 
-      {undo && (
+      {toast && (
         <div className="toast" role="status">
-          <span>Chat deleted</span>
-          <button onClick={undoDelete}>Undo</button>
+          <span>{toast.kind === "deleted" ? "Chat deleted" : `${toast.repo} is ready`}</span>
+          <button onClick={onToastAction}>{toast.kind === "deleted" ? "Undo" : "Ask about it"}</button>
         </div>
+      )}
+
+      {addingRepo && (
+        <AddRepoDialog
+          existing={repos.map((r) => r.fullName)}
+          onAdd={addRepo}
+          onClose={() => setAddingRepo(false)}
+        />
+      )}
+
+      {progressRepo && (
+        <IngestionProgress
+          repo={progressRepo}
+          onClose={() => setProgressFor(null)}
+          onRetry={retryRepo}
+          onUse={askAboutRepo}
+        />
       )}
     </div>
   );
