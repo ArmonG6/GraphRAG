@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   DELETED_KEPT_DAYS,
   daysUntilRemoved,
@@ -18,9 +25,42 @@ interface Props {
   onDelete: (id: string) => void;
   onRestore: (id: string) => void;
   onDeleteForever: (id: string) => void;
+  /** Called when the history is dragged closed. */
+  onClose: () => void;
 }
 
 const moreButtonId = (chatId: string) => `chat-more-${chatId}`;
+
+// The history's width, set by dragging its right edge and remembered in this browser.
+const DEFAULT_WIDTH = 272;
+const MIN_WIDTH = 220;
+const MAX_WIDTH = 480;
+// Dragged this far past the narrowest width, the history closes when let go.
+const CLOSE_BEYOND = 80;
+const KEY_STEP = 16;
+const WIDTH_KEY = "contribution-intelligence.sidebar-width.v1";
+
+function clampWidth(width: number): number {
+  return Math.round(Math.min(Math.max(width, MIN_WIDTH), MAX_WIDTH, window.innerWidth * 0.9));
+}
+
+function loadWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    if (saved > 0) return clampWidth(saved);
+  } catch {
+    // Storage blocked: use the default.
+  }
+  return DEFAULT_WIDTH;
+}
+
+function saveWidth(width: number): void {
+  try {
+    localStorage.setItem(WIDTH_KEY, String(width));
+  } catch {
+    // Storage blocked: the width lasts until the page is reloaded.
+  }
+}
 
 export default function Sidebar({
   chats,
@@ -31,7 +71,13 @@ export default function Sidebar({
   onDelete,
   onRestore,
   onDeleteForever,
+  onClose,
 }: Props) {
+  const [width, setWidth] = useState(loadWidth);
+  // While the edge is dragged: where it started, and whether letting go now would close the history.
+  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [willClose, setWillClose] = useState(false);
   const [query, setQuery] = useState("");
   // The chat whose options menu is open, if any.
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -43,6 +89,9 @@ export default function Sidebar({
     [chats, query],
   );
   const deleted = useMemo(() => deletedChats(chats), [chats]);
+
+  // If the history goes away mid-drag, the page mustn't keep the resize cursor.
+  useEffect(() => () => document.body.classList.remove("resizing"), []);
 
   // An open menu closes on a click anywhere else, or on Escape (which returns focus to its button).
   useEffect(() => {
@@ -64,8 +113,84 @@ export default function Sidebar({
     };
   }, [menuFor]);
 
+  function resize(next: number) {
+    const clamped = clampWidth(next);
+    setWidth(clamped);
+    saveWidth(clamped);
+  }
+
+  function draggedWidth(e: ReactPointerEvent): number {
+    return drag.current ? drag.current.startWidth + e.clientX - drag.current.startX : width;
+  }
+
+  function onDragStart(e: ReactPointerEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { startX: e.clientX, startWidth: width };
+    setDragging(true);
+    document.body.classList.add("resizing");
+  }
+
+  function onDragMove(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!drag.current) return;
+    const next = draggedWidth(e);
+    setWillClose(next < MIN_WIDTH - CLOSE_BEYOND);
+    setWidth(clampWidth(next));
+  }
+
+  function onDragEnd(e: ReactPointerEvent<HTMLDivElement>, cancelled = false) {
+    if (!drag.current) return;
+    const next = draggedWidth(e);
+    const startWidth = drag.current.startWidth;
+    drag.current = null;
+    setDragging(false);
+    setWillClose(false);
+    document.body.classList.remove("resizing");
+    if (cancelled) {
+      setWidth(startWidth);
+    } else if (next < MIN_WIDTH - CLOSE_BEYOND) {
+      onClose(); // the saved width stays what it was before this drag
+    } else {
+      resize(next);
+    }
+  }
+
+  function onResizeKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    const next =
+      e.key === "ArrowLeft" ? width - KEY_STEP
+      : e.key === "ArrowRight" ? width + KEY_STEP
+      : e.key === "Home" ? MIN_WIDTH
+      : e.key === "End" ? MAX_WIDTH
+      : null;
+    if (next === null) return;
+    e.preventDefault();
+    resize(next);
+  }
+
   return (
-    <nav className="sidebar" aria-label="Chat history">
+    <nav
+      className={`sidebar${dragging ? " dragging" : ""}${willClose ? " will-close" : ""}`}
+      style={{ width }}
+      aria-label="Chat history"
+    >
+      <div
+        className="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize chat history"
+        aria-valuemin={MIN_WIDTH}
+        aria-valuemax={MAX_WIDTH}
+        aria-valuenow={width}
+        tabIndex={0}
+        title="Drag to resize · double-click to reset"
+        onPointerDown={onDragStart}
+        onPointerMove={onDragMove}
+        onPointerUp={(e) => onDragEnd(e)}
+        onPointerCancel={(e) => onDragEnd(e, true)}
+        onDoubleClick={() => resize(DEFAULT_WIDTH)}
+        onKeyDown={onResizeKey}
+      />
       <button className="sidebar-new" onClick={onNewChat}>
         <Icon name="plus" />
         New chat

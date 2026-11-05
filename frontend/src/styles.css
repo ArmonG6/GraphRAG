@@ -185,7 +185,8 @@ textarea {
 /* --- Chat history --------------------------------------------------------- */
 
 .sidebar {
-  width: 272px;
+  position: relative;
+  width: 272px; /* the width the person dragged it to is set inline */
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -193,6 +194,57 @@ textarea {
   padding: 14px 10px 10px;
   background: var(--surface-muted);
   border-right: 1px solid var(--border);
+  animation: sidebar-in 0.18s ease-out;
+}
+
+@keyframes sidebar-in {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+/* The right edge: drag to resize, double-click to reset. A red line shows on hover and while dragging. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -5px;
+  z-index: 2;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s 0.1s;
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.sidebar.dragging .sidebar-resizer::after {
+  background: var(--red);
+}
+
+.sidebar-resizer:focus-visible {
+  outline: none;
+}
+
+/* Let go now and the history closes. */
+.sidebar.will-close {
+  opacity: 0.5;
+}
+
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .sidebar-new {
@@ -635,6 +687,7 @@ textarea {
     left: 0;
     z-index: 30;
     box-shadow: 0 0 24px rgba(24, 24, 27, 0.18);
+    animation-name: sidebar-slide-in;
   }
 
   .sidebar-backdrop {
@@ -643,6 +696,21 @@ textarea {
     inset: 0;
     z-index: 20;
     background: rgba(24, 24, 27, 0.35);
+    animation: fade-in 0.18s ease-out;
+  }
+}
+
+@keyframes sidebar-slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar-backdrop,
+  .toast {
+    animation: none;
   }
 }
 

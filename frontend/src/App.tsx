@@ -179,6 +179,7 @@ export default function App() {
             onDelete={deleteChat}
             onRestore={restoreChat}
             onDeleteForever={deleteForever}
+            onClose={() => setSidebarOpen(false)}
           />
           <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden />
         </>
