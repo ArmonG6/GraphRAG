@@ -25,6 +25,9 @@ const ICONS = {
   trash: <path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9M6.75 6.75v4M9.25 6.75v4" />,
   restore: <path d="M3.5 6.5h6.25a3.25 3.25 0 0 1 0 6.5H6.5M5.75 4.25 3.5 6.5l2.25 2.25" />,
   chevron: <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />,
+  check: <path d="m3.25 8.25 3 3 6.5-6.5" />,
+  repo: <path d="M3.5 13V3.25a1.5 1.5 0 0 1 1.5-1.5h7.25v9.75H5A1.5 1.5 0 0 0 3.5 13Zm0 0a1.5 1.5 0 0 0 1.5 1.25h7.25" />,
+  layers: <path d="m8 2.25 6 3.25-6 3.25-6-3.25ZM2 9.25l6 3.25 6-3.25" />,
   pin: <path d="M5.5 2h5M6.5 2v4.25L4.5 9h7L9.5 6.25V2M8 9v5" />,
   unpin: <path d="M5.5 2h5M6.5 2v4.25L4.5 9h7L9.5 6.25V2M8 9v5M2.5 2.5l11 11" />,
 } satisfies Record<string, ReactElement>;

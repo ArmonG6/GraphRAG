@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { askQuestion } from "./api/client";
 import { loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
+import { formatCount, listRepos, loadSelectedRepo, saveSelectedRepo, suggestionsFor } from "./api/repos";
 import type { ChatTurn } from "./api/types";
 import AssistantMessage from "./AssistantMessage";
 import Icon from "./Icon";
+import RepoPicker from "./RepoPicker";
 import Sidebar from "./Sidebar";
-
-const SUGGESTIONS = ["What did Ada work on?", "Who is the expert on billing?", "Which PR added retries?"];
 
 // Narrower than this, the chat history opens over the chat instead of beside it.
 const WIDE_SCREEN = "(min-width: 900px)";
@@ -40,6 +40,9 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
   // The chat just deleted, while its Undo is offered. wasOpen: Undo reopens it.
   const [undo, setUndo] = useState<{ chatId: string; wasOpen: boolean } | null>(null);
+  const [repos] = useState(listRepos);
+  // The repository new questions are about: null for all of them.
+  const [selectedRepo, setSelectedRepo] = useState<string | null>(loadSelectedRepo);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const active = chats.find((chat) => chat.id === activeId && !chat.deletedAt) ?? null;
@@ -49,6 +52,10 @@ export default function App() {
   useEffect(() => {
     saveChats(chats);
   }, [chats]);
+
+  useEffect(() => {
+    saveSelectedRepo(selectedRepo);
+  }, [selectedRepo]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -78,8 +85,10 @@ export default function App() {
 
     const history = toHistory(messages);
     let chatId = active?.id;
+    // A chat keeps the repository it was started on.
+    const repo = active ? (active.repo ?? selectedRepo) : selectedRepo;
     if (!chatId) {
-      const chat = newChat(question);
+      const chat = newChat(question, selectedRepo);
       chatId = chat.id;
       setChats((prev) => [chat, ...prev]);
       setActiveId(chat.id);
@@ -90,7 +99,7 @@ export default function App() {
     setInput("");
     setPending((prev) => new Set(prev).add(id));
     try {
-      const response = await askQuestion({ question, history });
+      const response = await askQuestion({ question, history, repo });
       const message: ChatMessage = { id: newId(), role: "assistant", response };
       addMessage(id, message);
       setFreshId(message.id);
@@ -151,7 +160,26 @@ export default function App() {
 
   function openChat(id: string) {
     setActiveId(id);
+    const repo = chats.find((chat) => chat.id === id)?.repo;
+    if (repo !== undefined) setSelectedRepo(repo);
     closeSidebarOnNarrowScreen();
+  }
+
+  // Questions in a chat are about its repository, so picking another one starts a new chat.
+  function chooseRepo(repo: string | null) {
+    setSelectedRepo(repo);
+    if (active && (active.repo ?? null) !== repo) setActiveId(null);
+  }
+
+  function emptyRepoLine() {
+    const repo = repos.find((r) => r.fullName === selectedRepo);
+    if (!repo) return <>Asking about all {repos.length} repositories</>;
+    return (
+      <>
+        Asking about <b>{repo.fullName}</b>: {formatCount(repo.commits, "commit")},{" "}
+        {formatCount(repo.pullRequests, "pull request")}, {formatCount(repo.components, "component")}
+      </>
+    );
   }
 
   function onSubmit(e: FormEvent) {
@@ -197,10 +225,11 @@ export default function App() {
             <Icon name="sidebar" />
           </button>
           <div className="logo">CGI</div>
-          <div>
+          <div className="header-title">
             <h1>Contribution Intelligence</h1>
             <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>
           </div>
+          <RepoPicker repos={repos} selected={selectedRepo} onSelect={chooseRepo} />
           {!sidebarOpen && (
             <button className="new-chat" onClick={startNewChat} disabled={!active}>
               <span aria-hidden>+</span> New chat
@@ -214,8 +243,12 @@ export default function App() {
               <div className="empty">
                 <h2>What do you want to know?</h2>
                 <p>Every answer links back to the commits, PRs and people behind it.</p>
+                <p className="empty-repo">
+                  <Icon name={selectedRepo ? "repo" : "layers"} />
+                  {emptyRepoLine()}
+                </p>
                 <div className="suggestions">
-                  {SUGGESTIONS.map((s) => (
+                  {suggestionsFor(selectedRepo).map((s) => (
                     <button key={s} className="suggestion" onClick={() => send(s)}>
                       {s}
                     </button>

@@ -54,6 +54,9 @@ export interface ChatRequest {
   question: string;
   /** Earlier turns, oldest first, for follow-up questions. */
   history?: ChatTurn[];
+  /** The repository picked in the header ("owner/name"); null or missing for all repositories.
+   *  Proposal: the backend ignores it for now, and finds the repository in the question instead. */
+  repo?: string | null;
 }
 
 export interface ChatResponse {
