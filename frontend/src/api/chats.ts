@@ -22,6 +22,8 @@ export interface Chat {
   pinned: boolean;
   /** Set when the chat is deleted. A deleted chat is hidden, and can be restored until it is removed for good. */
   deletedAt: string | null;
+  /** The repository the chat asks about ("owner/name"); null for all repositories. Missing on older saved chats. */
+  repo?: string | null;
 }
 
 export interface ChatGroup {
@@ -50,9 +52,18 @@ export function chatTitle(question: string): string {
   return text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 1).trimEnd()}…` : text;
 }
 
-export function newChat(question: string): Chat {
+export function newChat(question: string, repo: string | null): Chat {
   const at = new Date().toISOString();
-  return { id: newId(), title: chatTitle(question), createdAt: at, updatedAt: at, messages: [], pinned: false, deletedAt: null };
+  return {
+    id: newId(),
+    title: chatTitle(question),
+    createdAt: at,
+    updatedAt: at,
+    messages: [],
+    pinned: false,
+    deletedAt: null,
+    repo,
+  };
 }
 
 export function loadChats(): Chat[] {
@@ -153,7 +164,7 @@ function exampleChats(now = Date.now()): Chat[] {
   return examples.map(([at, questions]) => {
     const time = new Date(at).toISOString();
     return {
-      ...newChat(questions[0]),
+      ...newChat(questions[0], "acme/payments"),
       createdAt: time,
       updatedAt: time,
       messages: questions.flatMap((question): ChatMessage[] => [
