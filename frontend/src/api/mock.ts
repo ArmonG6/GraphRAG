@@ -102,12 +102,16 @@ function pickResponse(question: string): ChatResponse {
   return workResponse;
 }
 
+/** The canned answer to a question, copied so callers can't change the originals. */
+export function mockResponse(question: string): ChatResponse {
+  return structuredClone(pickResponse(question));
+}
+
 export function mockChat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       try {
-        // structuredClone so callers can't mutate the canned data.
-        resolve(structuredClone(pickResponse(request.question)));
+        resolve(mockResponse(request.question));
       } catch (err) {
         reject(err);
       }
