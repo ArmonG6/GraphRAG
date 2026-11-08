@@ -1,0 +1,155 @@
+"""Questions that need their own query: the LLM writes Cypher, run_cypher runs it.
+
+The LLM is scripted (FakeChatModel) and Neo4j is replaced by a scripted runner, so these
+check the route's logic: success, a fixed retry, giving up, empty results, and that a
+query that writes never reaches the database.
+"""
+
+import logging
+from datetime import date
+
+import pytest
+
+from app.llm import chain
+from app.llm.chain import QUERY_FAILED_ANSWER, answer_question
+from app.llm.llm_provider import FakeChatModel
+from app.llm.prompts.cypher_writer import CypherQuery
+from retrieval import cypher_runner
+from retrieval.models import QueryError, QueryResult
+
+QUESTION = "Which components does only one person understand?"
+PLAN = '{"type": "structural"}'
+QUERY = "MATCH (p:Contributor)-[:EXPERT_IN]->(c:Component) WITH c, collect(p.name) AS experts WHERE size(experts) = 1 RETURN c.name AS component, experts[0] AS expert"
+FIXED_QUERY = QUERY + " ORDER BY component"
+ROWS = [{"component": "checker", "expert": "Pres Mihaylov"}, {"component": "fetcher", "expert": "Pres Mihaylov"}]
+ANSWER = "Two components have a single expert, Pres Mihaylov: checker [Row1] and fetcher [Row2]."
+
+
+def _query(q: str) -> str:
+    """The query-writing LLM's reply."""
+    return CypherQuery(query=q).model_dump_json()
+
+
+def ok(rows=ROWS) -> QueryResult:
+    return QueryResult(ok=True, query=QUERY, columns=["component", "expert"], rows=rows)
+
+
+def failure(kind="syntax", message="Invalid input 'RETRUN'", query=QUERY) -> QueryResult:
+    return QueryResult(ok=False, query=query, error=QueryError(kind=kind, message=message))
+
+
+@pytest.fixture
+def runner(monkeypatch):
+    """Replaces Neo4j: returns the scripted results in order and records each query it got."""
+
+    class Runner:
+        def __init__(self):
+            self.results: list[QueryResult] = []
+            self.queries: list[str] = []
+
+        def __call__(self, query: str) -> QueryResult:
+            self.queries.append(query)
+            return self.results.pop(0)
+
+    fake = Runner()
+    monkeypatch.setattr(chain, "run_cypher", fake)
+    return fake
+
+
+def test_the_rows_are_answered_with_row_tags(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    state = answer_question(QUESTION, llm)
+
+    assert runner.queries == [QUERY]
+    assert "## Query results" in state["context"].text and "[Row1]" in state["context"].text
+    answer = state["answer"]
+    assert answer.text == ANSWER and answer.grounded
+    assert [c.kind for c in answer.citations] == ["row", "row"]
+    assert len(llm.received) == 3  # classify, write the query, answer
+
+
+def test_the_query_prompt_has_the_schema_the_question_and_todays_date(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    answer_question(QUESTION, llm)
+
+    prompt = llm.received[1]
+    assert "(Contributor)-[:EXPERT_IN" in prompt[0].content
+    assert QUESTION in prompt[-1].content
+    assert f"Today is {date.today().isoformat()}." in prompt[-1].content
+
+
+def test_a_failed_query_is_fixed_on_the_second_try(runner):
+    runner.results = [failure(), ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), _query(FIXED_QUERY), ANSWER])
+    state = answer_question(QUESTION, llm)
+
+    assert runner.queries == [QUERY, FIXED_QUERY]
+    retry_prompt = llm.received[2]
+    assert QUERY in retry_prompt[-2].content  # the failed query, as the LLM's earlier reply
+    assert "That query failed (syntax): Invalid input 'RETRUN'" in retry_prompt[-1].content
+    assert state["answer"].grounded
+
+
+def test_two_failures_end_with_the_standard_reply_and_no_answer_llm(runner):
+    runner.results = [failure(), failure()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), _query(QUERY)])
+    state = answer_question(QUESTION, llm)
+
+    assert state["answer"].text == QUERY_FAILED_ANSWER
+    assert not state["answer"].grounded
+    assert len(runner.queries) == 2 and len(llm.received) == 3
+
+
+@pytest.mark.parametrize("kind", ["connection", "internal"])
+def test_failures_the_llm_cant_fix_are_not_retried(runner, kind):
+    runner.results = [failure(kind=kind, message="Neo4j is unreachable")]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY)])
+    state = answer_question(QUESTION, llm)
+
+    assert state["answer"].text == QUERY_FAILED_ANSWER
+    assert len(runner.queries) == 1 and len(llm.received) == 2
+
+
+def test_a_query_that_writes_never_reaches_the_database(monkeypatch):
+    class NoDatabase:
+        def session(self, **kwargs):
+            raise AssertionError("a query that writes must be rejected before it reaches Neo4j")
+
+    monkeypatch.setattr(chain, "run_cypher", lambda q: cypher_runner.run_cypher(q, driver=NoDatabase()))
+    llm = FakeChatModel(responses=[PLAN, _query("MATCH (n) DETACH DELETE n"), _query("MATCH (c:Component) SET c.name = 'x'")])
+    state = answer_question(QUESTION, llm)
+
+    assert state["answer"].text == QUERY_FAILED_ANSWER
+    assert "That query failed (rejected): Query is read-only; 'DETACH' is not allowed." in llm.received[2][-1].content
+
+
+def test_no_rows_means_nothing_found_without_the_answer_llm(runner):
+    runner.results = [ok(rows=[])]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY)])
+    state = answer_question(QUESTION, llm)
+
+    assert state["answer"].text.startswith("I couldn't find anything")
+    assert len(llm.received) == 2
+
+
+@pytest.mark.parametrize("reply", ['{"query": "   "}', "not json"])
+def test_no_query_from_the_llm_runs_nothing(runner, reply):
+    llm = FakeChatModel(responses=[PLAN, reply])
+    state = answer_question(QUESTION, llm)
+
+    assert state["answer"].text == QUERY_FAILED_ANSWER
+    assert runner.queries == []
+
+
+def test_the_step_log_shows_the_query_the_failure_and_the_rows(runner, caplog):
+    caplog.set_level(logging.INFO, logger="app")
+    runner.results = [failure(), ok()]
+    answer_question(QUESTION, FakeChatModel(responses=[PLAN, _query(QUERY), _query(FIXED_QUERY), ANSWER]))
+    text = caplog.text
+
+    for line in ("2. Write a graph query for the question", "   query (LLM, ", f"     {QUERY}",
+                 "   failed (syntax, ", "Invalid input 'RETRUN'", "   asking the LLM to fix it",
+                 "   found 2 rows", "3. Context for the LLM: "):
+        assert line in text

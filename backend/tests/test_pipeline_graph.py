@@ -1,6 +1,6 @@
 import pytest
 
-from app.llm.chain import NOT_YET_ANSWER, UNSUPPORTED_ANSWER, build_pipeline, route_after_classify
+from app.llm.chain import UNSUPPORTED_ANSWER, build_pipeline, route_after_classify
 from app.llm.llm_provider import FakeChatModel
 from app.llm.llm_output_schemas import QueryPlan
 
@@ -18,7 +18,8 @@ def _run(question, plan_json, answer=None):
     (QueryPlan(type="topical", topic_text="caching"), "retrieve_topical"),
     (QueryPlan(type="structural", person="Ada"), "retrieve_structural"),
     (QueryPlan(type="structural", component="cache"), "retrieve_structural"),
-    (QueryPlan(type="structural"), "not_yet"),
+    (QueryPlan(type="structural"), "retrieve_by_query"),
+    (QueryPlan(type="structural", time_range="last year"), "retrieve_by_query"),
     (QueryPlan(type="unsupported"), "unsupported"),
 ])
 def test_route_after_classify(plan, node):
@@ -28,7 +29,8 @@ def test_route_after_classify(plan, node):
 def test_graph_has_the_planned_nodes():
     graph = build_pipeline(FakeChatModel()).get_graph()
     assert set(graph.nodes) == {"__start__", "classify", "retrieve_topical", "retrieve_structural",
-                                "assemble", "generate", "unsupported", "not_yet", "__end__"}
+                                "retrieve_by_query", "assemble", "generate", "unsupported", "query_failed",
+                                "__end__"}
 
 
 # --- End to end on each route ----------------------------------------------------------
@@ -62,13 +64,9 @@ def test_structural_question_end_to_end():
     assert len(llm.received) == 2
 
 
-@pytest.mark.parametrize("plan_json, expected", [
-    ('{"type": "unsupported"}', UNSUPPORTED_ANSWER),
-    ('{"type": "structural"}', NOT_YET_ANSWER),
-])
-def test_unanswerable_questions_skip_retrieval_and_answer_llm(plan_json, expected):
-    final, llm = _run("Which components does only one person understand?", plan_json)
-    assert final["answer"].text == expected
+def test_unsupported_questions_skip_retrieval_and_answer_llm():
+    final, llm = _run("Who is the worst developer on the team?", '{"type": "unsupported"}')
+    assert final["answer"].text == UNSUPPORTED_ANSWER
     assert not final["answer"].grounded
     assert "context" not in final and "experts" not in final
     assert len(llm.received) == 1  # classify only

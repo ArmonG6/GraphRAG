@@ -38,6 +38,8 @@ in the context.
 - If the context does not answer the question, say so plainly. Do not guess.
 - If the context notes that a name matched several people, mention that.
 - If the context notes that results were omitted, you may say more exist.
+- Query results are rows from a database query written for this question, shown as \
+JSON with a tag each, e.g. [Row1]. Say what the rows show in words and cite the rows' tags.
 - The Notes section at the top of the context has no tags. Say what a note tells \
 you in words; never write [Notes] or cite a section name.
 - Describe what people did and how their activity compares. Never judge or rank \
