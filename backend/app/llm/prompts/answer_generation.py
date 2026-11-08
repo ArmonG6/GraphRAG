@@ -42,6 +42,12 @@ in the context.
 question, and the rows are that query's complete answer. First say in plain words what \
 the query looked for (never quote the query), then what the rows show, citing each \
 row's tag, e.g. [Row1].
+- If the query returned no rows, finding nothing is its answer: say what it looked for \
+and that it found none, e.g. "No component lists mehdy as an expert." An empty result \
+only rules out what the query looked for, so claim nothing more, and don't remark on \
+having nothing to cite.
+- Never mention internal IDs (contributor_id, component_key, "github:123") or graph \
+terms such as relationship names (REVIEWED, EXPERT_IN). Say what they mean in words.
 - The Notes section at the top of the context has no tags. Say what a note tells \
 you in words; never write [Notes] or cite a section name.
 - Describe what people did and how their activity compares. Never judge or rank \
@@ -139,17 +145,20 @@ def check_citations(text: str, citations: dict[str, Citation]) -> tuple[list[Cit
 _SECTION_CITATION = re.compile(r" ?\[notes?\](?!\()", re.IGNORECASE)  # not "[notes](url)", a link
 
 
-def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel) -> AnswerResult:
+def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel, *,
+                    empty_is_answer: bool = False) -> AnswerResult:
     """Answer `question` from `context` and check the answer's citations. Never raises.
 
-    - Context with nothing to cite (no data, everything cut, failed or empty query):
-      the LLM is not called; returns NO_DATA_ANSWER.
+    - Context with nothing to cite (no data, everything cut, failed query): the LLM is
+      not called; returns NO_DATA_ANSWER. Except with `empty_is_answer`, for a query that
+      ran and found no rows: finding nothing is then the answer ("no component lists
+      mehdy as an expert"), and the LLM says so from the query it can read in the context.
     - LLM failure or empty reply: logged; returns FAILED_ANSWER.
     - Otherwise: the LLM's answer with valid citations and any invalid (made-up) tags.
     The graph-explorer path from context assembly is always passed through.
     """
     path = {"nodes": context.nodes, "edges": context.edges}
-    if not context.citations:
+    if not context.citations and not empty_is_answer:
         return AnswerResult(text=NO_DATA_ANSWER, **path)
 
     try:

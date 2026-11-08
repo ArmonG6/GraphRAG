@@ -338,13 +338,18 @@ def build_pipeline(llm: BaseChatModel):
 
     def generate(state: PipelineState) -> PipelineState:
         context = state["context"]
+        # A written query that ran and found nothing has still answered the question.
+        query = state.get("cypher")
+        empty_is_answer = query is not None and query.ok
         start = time.perf_counter()
-        answer = generate_answer(state["question"], context, llm)
+        answer = generate_answer(state["question"], context, llm, empty_is_answer=empty_is_answer)
         took = time.perf_counter() - start
-        if not context.citations:
+        if not context.citations and not empty_is_answer:
             log.info("4. Answer: nothing found to cite, so the LLM isn't asked")
         elif answer.text == FAILED_ANSWER:
             log.info("4. Answer failed after %.1fs (see the warning above)", took)
+        elif not context.citations:
+            log.info("4. Answer (LLM, %.1fs): the query found no rows, so the answer says what it looked for", took)
         else:
             flagged = (f"{_plural(len(answer.invalid_tags), 'made-up tag')} flagged: {', '.join(answer.invalid_tags)}"
                        if answer.invalid_tags else "none made up")

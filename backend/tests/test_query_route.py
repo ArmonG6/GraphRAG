@@ -125,13 +125,18 @@ def test_a_query_that_writes_never_reaches_the_database(monkeypatch):
     assert "That query failed (rejected): Query is read-only; 'DETACH' is not allowed." in llm.received[2][-1].content
 
 
-def test_no_rows_means_nothing_found_without_the_answer_llm(runner):
+def test_no_rows_is_an_answer_the_llm_explains(runner, caplog):
+    # "No component has exactly one expert" is an answer, not "I couldn't find anything".
+    caplog.set_level(logging.INFO, logger="app")
     runner.results = [ok(rows=[])]
-    llm = FakeChatModel(responses=[PLAN, _query(QUERY)])
+    explained = "The query looked for components with exactly one expert, and found none."
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), explained])
     state = answer_question(QUESTION, llm)
 
-    assert state["answer"].text.startswith("I couldn't find anything")
-    assert len(llm.received) == 2
+    assert state["answer"].text == explained
+    assert "Query returned no rows." in llm.received[2][-1].content  # with the query above it
+    assert QUERY in llm.received[2][-1].content
+    assert "the query found no rows, so the answer says what it looked for" in caplog.text
 
 
 @pytest.mark.parametrize("reply", ['{"query": "   "}', "not json"])
