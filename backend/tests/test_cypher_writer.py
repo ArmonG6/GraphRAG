@@ -21,6 +21,11 @@ def test_the_rules_include_the_graph_schema():
     assert "return an empty query instead of guessing" in SYSTEM_PROMPT
 
 
+def test_the_rules_say_how_to_match_names_and_dates():
+    assert "match it by the ID given (contributor_id or component_key), not by name" in SYSTEM_PROMPT
+    assert "use datetime() - duration(...), not a written-out date" in SYSTEM_PROMPT
+
+
 @pytest.mark.parametrize("question, query", EXAMPLES)
 def test_examples_pass_the_read_only_check(question, query):
     assert check_read_only(query) is None
@@ -31,13 +36,16 @@ def test_examples_avoid_the_questions_we_check_the_route_with():
     assert "only one person" not in asked and "reviewed the most" not in asked
 
 
-def test_messages_are_rules_examples_then_the_question_with_the_date_and_repo():
-    messages = build_messages("Who reviewed the most PRs?", today=TODAY, repo="acme/shop")
+def test_messages_are_rules_examples_then_the_question_with_the_date_repo_and_names():
+    names = ["\"Ada\" in the question is Ada Park: match them by contributor_id 'c-ada'."]
+    messages = build_messages("What does Ada review most?", today=TODAY, repo="acme/shop", names=names)
     assert isinstance(messages[0], SystemMessage)
     assert len(messages) == 1 + 2 * len(EXAMPLES) + 1
     assert isinstance(messages[-1], HumanMessage)
-    assert messages[-1].content == ("Who reviewed the most PRs?\n\n"
-                                    "(Today is 2026-11-08. The question is about the repository acme/shop.)")
+    assert messages[-1].content == ("What does Ada review most?\n\n"
+                                    "(Today is 2026-11-08.\n"
+                                    "The question is about the repository acme/shop.\n"
+                                    "\"Ada\" in the question is Ada Park: match them by contributor_id 'c-ada'.)")
 
 
 def test_a_failed_attempt_is_shown_so_the_llm_can_fix_it():

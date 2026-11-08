@@ -98,6 +98,8 @@ RELATIONSHIPS: tuple[RelType, ...] = (
 TIPS: tuple[str, ...] = (
     "Dates (committed_at, created_at, merged_at, submitted_at, last_active, ...) are datetimes: "
     "compare them with datetime('2025-01-01') or datetime() - duration({months: 6}).",
+    "For what someone works on, use CONTRIBUTED_TO, which covers all their activity in each component. "
+    "Many people are an expert nowhere, so EXPERT_IN alone misses their work.",
     "Show a person as coalesce(p.name, p.login): some people have no name.",
     "Leave out bots with WHERE NOT coalesce(p.is_bot, false).",
     "Return names, numbers and IDs (contributor_id, sha, number, component_key), not whole nodes.",

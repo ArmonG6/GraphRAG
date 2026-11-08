@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, computed_field, model_validator
 
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 
-QueryType = Literal["structural", "topical", "unsupported"]
+QueryType = Literal["structural", "query", "topical", "unsupported"]
 
 
 class QueryPlan(BaseModel):
@@ -24,9 +24,13 @@ class QueryPlan(BaseModel):
     """
 
     type: QueryType = Field(description=(
-        "structural: answerable by following graph relationships from a named component, person or repo, "
-        "or by counting/aggregating them. E.g. 'Who is the expert on the cache component?', "
-        "'What does Ada work on?', 'Which components does only one person understand?'. "
+        "structural: a direct lookup about one named component, person or repo: who knows it or works "
+        "on it, or what someone has worked on or is an expert in. E.g. 'Who is the expert on the cache "
+        "component?', 'What does Ada work on?'. "
+        "query: needs counting, ranking, comparing, finding what is missing ('nobody', 'only one person'), "
+        "a what-if, or combining several people or components, even when it names one. E.g. 'Which "
+        "components does only one person understand?', 'Who reviewed the most pull requests?', "
+        "'If Ada left, which components would have no other expert?'. "
         "topical: about a feature, behaviour or concept that must be found by searching commit and PR "
         "descriptions first. E.g. 'Who knows the caching logic?', 'Who worked on retries?'. "
         "unsupported: not about this repository's contributors, code or history, or asks for opinions "

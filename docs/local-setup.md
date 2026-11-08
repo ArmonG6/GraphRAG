@@ -208,6 +208,17 @@ Questions that work on real data:
 Each answer cites real commits and people, and the graph below it shows how they connect. Click
 **Enlarge graph** to drag and zoom it.
 
+Questions that count, rank, compare or ask "what if" are answered with a read-only database query
+the LLM writes. The backend terminal prints each query, and the answer says what it looked for:
+
+- Which components does only one person understand?
+- Who reviewed the most pull requests?
+- If Preslav left, which components would have no other expert?
+- Which components has nobody changed in the last year?
+- How many commits were made in the last 6 months?
+
+These answers have no graph below them yet, since query results are rows rather than graph nodes.
+
 Not working yet, so don't be surprised:
 
 - **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is

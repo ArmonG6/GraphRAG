@@ -6,8 +6,8 @@ generate a cited answer. Each step is a node that reads the shared
 PipelineState and fills in its own part of it.
 
 Routes: a topic is searched by meaning (retrieve_topical); a named person or component
-is looked up in the graph (retrieve_structural); any other question about the
-repository gets a read-only Cypher query written by the LLM (retrieve_by_query).
+is looked up in the graph (retrieve_structural); a question that counts, ranks, compares
+or asks what-if gets a read-only Cypher query written by the LLM (retrieve_by_query).
 
 Run from the backend/ folder:
     python -m app.llm.chain                     # demo questions on the fake repo, scripted LLM
@@ -159,16 +159,45 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
     return update
 
 
+def names_in_graph(plan: QueryPlan) -> list[str]:
+    """Who and what the question names, with their IDs in the graph, for the query writer.
+
+    People are found the way person lookups find them (name, login or a git author name:
+    "Preslav" is Pres Mihaylov), which a query matching on names alone would miss.
+    """
+    found: list[str] = []
+    if plan.person:
+        profile = traversal.get_contributor_activity(plan.person)
+        if profile is None:
+            found.append(f'No one in the graph matches "{plan.person}".')
+        else:
+            person = profile.contributor
+            found.append(f'"{plan.person}" in the question is {person.display_name}: '
+                         f"match them by contributor_id '{person.contributor_id}'.")
+            if profile.other_matches:
+                others = ", ".join(f"{o.display_name} ('{o.contributor_id}')" for o in profile.other_matches)
+                found.append(f'"{plan.person}" also fits {others}, less closely.')
+    if plan.component:
+        key = traversal.resolve_component_key(plan.component, plan.repo)
+        found.append(f'"{plan.component}" in the question is the component with component_key \'{key}\'.' if key
+                     else f'No component is called "{plan.component}".')
+    return found
+
+
 def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> PipelineState:
     """Have the LLM write a read-only Cypher query and run it, with one retry on failure.
 
     Returns {"cypher": result} with the last result, failed or not, or {} when the LLM wrote
     no query. run_cypher rejects anything that writes and caps the rows and the time.
     """
+    today = date.today()
+    names = names_in_graph(plan)
+    # The answer step reads the query too, so it gets the same facts the writer had.
+    notes = [f"Today is {today.isoformat()}.", *names]
     failed: QueryResult | None = None
     for attempt in range(1, QUERY_ATTEMPTS + 1):
         start = time.perf_counter()
-        query = write_cypher(question, llm, today=date.today(), repo=plan.repo, failed=failed)
+        query = write_cypher(question, llm, today=today, repo=plan.repo, names=names, failed=failed)
         took = time.perf_counter() - start
         if query is None:
             log.info("   the LLM wrote no query (%.1fs)", took)
@@ -180,7 +209,7 @@ def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> Pip
         if result.ok:
             log.info("   found %s (%.1fs)%s", _plural(len(result.rows), "row"), took,
                      ", more were cut" if result.truncated else "")
-            return {"cypher": result}
+            return {"cypher": result, "notes": notes}
         log.info("   failed (%s, %.1fs): %s", result.error.kind, took, _first_line(result.error.message))
         failed = result
         if result.error.kind in NOT_RETRIED:
@@ -204,7 +233,7 @@ def describe_plan(plan: QueryPlan) -> str:
         return "not a question about this repository's contributors or code"
     fields = [("topic", plan.topic_text), ("person", plan.person), ("component", plan.component),
               ("repo", plan.repo), ("time", plan.time_range)]
-    kind = "topic question" if plan.type == "topical" else "graph question"
+    kind = {"topical": "topic question", "query": "question that needs its own query"}.get(plan.type, "graph question")
     return ", ".join([kind, *(f'{label} "{value}"' for label, value in fields if value)])
 
 
@@ -244,8 +273,10 @@ def route_after_classify(state: PipelineState) -> str:
     plan = state["plan"]
     if plan.type == "topical":
         return "retrieve_topical"
+    if plan.type == "query":
+        return "retrieve_by_query"
     if plan.type == "structural":
-        # Questions that name neither a person nor a component get a query of their own.
+        # A lookup needs a person or component to start from; without one, write a query.
         return "retrieve_structural" if (plan.person or plan.component) else "retrieve_by_query"
     return "unsupported"
 

@@ -72,6 +72,7 @@ def test_warning_hides_the_steps_and_unknown_levels_fall_back_to_info():
     (QueryPlan(type="topical", topic_text="caching"), 'topic question, topic "caching"'),
     (QueryPlan(type="structural", person="Ada", time_range="last year"),
      'graph question, person "Ada", time "last year"'),
+    (QueryPlan(type="query", person="Ada"), 'question that needs its own query, person "Ada"'),
     (QueryPlan(type="unsupported"), "not a question about this repository's contributors or code"),
 ])
 def test_describe_plan(plan, expected):

@@ -113,13 +113,28 @@ def test_empty_input():
 def test_failed_query_is_reported_not_treated_as_data():
     failed = QueryResult(ok=False, query="MATC", error=QueryError(kind="syntax", message="Invalid input 'MATC'"))
     ctx = assemble_context(cypher=failed)
-    assert ctx.text == "## Query results\nQuery failed (syntax): Invalid input 'MATC'"
+    assert ctx.text == ("## Query results\nFrom this query, written for the question:\n```cypher\nMATC\n```\n"
+                        "Query failed (syntax): Invalid input 'MATC'")
     assert ctx.citations == {}
 
 
 def test_query_with_no_rows():
     ctx = assemble_context(cypher=QueryResult(ok=True, query="MATCH ..."))
     assert "Query returned no rows." in ctx.text
+
+
+def test_the_rows_come_with_the_query_that_produced_them():
+    query = "MATCH (c:Component) WHERE NOT ()-[:EXPERT_IN]->(c)\nRETURN c.name AS component"
+    ctx = assemble_context(cypher=QueryResult(ok=True, query=query, columns=["component"], rows=[{"component": "logger"}]))
+    assert ctx.text == ("## Query results\nFrom this query, written for the question:\n"
+                        f"```cypher\n{query}\n```\n"
+                        '- [Row1] {"component":"logger"}')
+
+
+def test_emails_in_the_query_are_hidden_like_everywhere_else():
+    query = "MATCH (c:Commit) WHERE c.author_email = 'ada@example.com' RETURN count(c) AS commits"
+    ctx = assemble_context(cypher=QueryResult(ok=True, query=query, columns=["commits"], rows=[{"commits": 3}]))
+    assert "ada@example.com" not in ctx.text and "[email]" in ctx.text
 
 
 def test_the_contributors_heading_gives_the_total_so_the_answer_never_counts():

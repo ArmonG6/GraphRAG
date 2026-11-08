@@ -20,6 +20,8 @@ def _run(question, plan_json, answer=None):
     (QueryPlan(type="structural", component="cache"), "retrieve_structural"),
     (QueryPlan(type="structural"), "retrieve_by_query"),
     (QueryPlan(type="structural", time_range="last year"), "retrieve_by_query"),
+    (QueryPlan(type="query"), "retrieve_by_query"),
+    (QueryPlan(type="query", person="Ada", component="cache"), "retrieve_by_query"),
     (QueryPlan(type="unsupported"), "unsupported"),
 ])
 def test_route_after_classify(plan, node):

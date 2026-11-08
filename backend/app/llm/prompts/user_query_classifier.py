@@ -24,9 +24,13 @@ so the system knows how to look up the answer in a graph of contributors, commit
 pull requests, files and components.
 
 Rules:
-- Choose exactly one type: structural, topical or unsupported.
-- structural: the question names a component, person or repository, or asks to count \
-or compare them. It can be answered by following relationships in the graph.
+- Choose exactly one type: structural, query, topical or unsupported.
+- structural: a direct lookup about one named component, person or repository: who \
+knows it or works on it, or what someone has worked on or is an expert in.
+- query: the question needs counting, ranking, comparing, finding what is missing \
+("nobody", "only one person", "no expert"), a what-if, or combining several people or \
+components. Choose query even when the question names a person or component, and \
+still fill in the person, component and time range it names.
 - topical: the question is about a feature, behaviour or concept that must first be \
 found by searching commit and pull request descriptions.
 - A concept such as "caching logic" is a topic. A named part of the code is a component: \
@@ -45,16 +49,21 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(type="structural", component="cache")),
     ("What has Ada worked on in the last 3 months?",
      QueryPlan(type="structural", person="Ada", time_range="last 3 months")),
-    ("Which components does only one person understand?",
-     QueryPlan(type="structural")),
-    ("How many people have contributed to the api folder in acme/shop?",
-     QueryPlan(type="structural", component="api", repo="acme/shop")),
     ("What is @samlee an expert in?",
      QueryPlan(type="structural", person="@samlee")),
     ("Who knows the storage subsystem best?",
      QueryPlan(type="structural", component="storage")),
     ("Who maintains the api module?",
      QueryPlan(type="structural", component="api")),
+    # query
+    ("Which components does only one person understand?",
+     QueryPlan(type="query")),
+    ("How many people have contributed to the api folder in acme/shop?",
+     QueryPlan(type="query", component="api", repo="acme/shop")),
+    ("If Ada left, which components would have no other expert?",
+     QueryPlan(type="query", person="Ada")),
+    ("Who reviewed the most pull requests last year?",
+     QueryPlan(type="query", time_range="last year")),
     # topical
     ("Who knows the caching logic?",
      QueryPlan(type="topical", topic_text="caching logic")),

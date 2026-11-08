@@ -31,7 +31,7 @@ def test_question_with_braces_is_inserted_literally():
 
 def test_every_type_has_at_least_three_examples():
     counts = Counter(plan.type for _, plan in EXAMPLES)
-    assert all(counts[t] >= 3 for t in ("structural", "topical", "unsupported"))
+    assert all(counts[t] >= 3 for t in ("structural", "query", "topical", "unsupported"))
 
 
 def test_example_answers_are_valid_query_plans():
@@ -64,3 +64,11 @@ def test_subsystems_modules_and_packages_are_components():
     assert plans["Who maintains the api module?"] == QueryPlan(type="structural", component="api")
     system = _render()[0].content
     assert all(word in system for word in ("subsystem", "module", "package", "directory"))
+
+
+def test_lookup_versus_query_boundary_is_taught():
+    plans = dict(EXAMPLES)
+    assert plans["What is @samlee an expert in?"].type == "structural"
+    # Names a person but needs more than their profile, so it's a query, with the person kept.
+    assert plans["If Ada left, which components would have no other expert?"] == QueryPlan(type="query", person="Ada")
+    assert "Choose query even when the question names a person or component" in _render()[0].content

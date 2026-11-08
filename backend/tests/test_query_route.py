@@ -18,7 +18,7 @@ from retrieval import cypher_runner
 from retrieval.models import QueryError, QueryResult
 
 QUESTION = "Which components does only one person understand?"
-PLAN = '{"type": "structural"}'
+PLAN = '{"type": "query"}'
 QUERY = "MATCH (p:Contributor)-[:EXPERT_IN]->(c:Component) WITH c, collect(p.name) AS experts WHERE size(experts) = 1 RETURN c.name AS component, experts[0] AS expert"
 FIXED_QUERY = QUERY + " ORDER BY component"
 ROWS = [{"component": "checker", "expert": "Pres Mihaylov"}, {"component": "fetcher", "expert": "Pres Mihaylov"}]
@@ -153,3 +153,49 @@ def test_the_step_log_shows_the_query_the_failure_and_the_rows(runner, caplog):
                  "   failed (syntax, ", "Invalid input 'RETRUN'", "   asking the LLM to fix it",
                  "   found 2 rows", "3. Context for the LLM: "):
         assert line in text
+
+
+# --- Names the question gives ------------------------------------------------------------
+
+def test_named_people_and_components_reach_the_writer_as_graph_ids(runner):
+    runner.results = [ok()]
+    plan = '{"type": "query", "person": "Ada", "component": "cache"}'
+    llm = FakeChatModel(responses=[plan, _query(QUERY), ANSWER])
+    answer_question("If Ada left, would anyone else know the cache component?", llm)
+
+    told = llm.received[1][-1].content
+    assert "\"Ada\" in the question is Ada Park: match them by contributor_id 'c-ada'." in told
+    assert "\"cache\" in the question is the component with component_key 'acme/shop:cache'." in told
+
+
+def test_the_answer_step_gets_todays_date_and_the_names_too(runner):
+    # The answer reads the query, which matches IDs and may use dates: without these notes it
+    # can't tell that 'c-ada' is Ada, or that a date in the query is today.
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=['{"type": "query", "person": "Ada"}', _query(QUERY), ANSWER])
+    state = answer_question("If Ada left, which components would have no other expert?", llm)
+
+    notes = state["context"].text.split("\n\n")[0]
+    assert notes.startswith("## Notes")
+    assert f"Today is {date.today().isoformat()}." in notes
+    assert "\"Ada\" in the question is Ada Park" in notes
+
+
+def test_an_ambiguous_name_lists_the_other_people_it_fits(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=['{"type": "query", "person": "Sam"}', _query(QUERY), ANSWER])
+    answer_question("Who does Sam review with most?", llm)
+
+    told = llm.received[1][-1].content
+    assert "\"Sam\" in the question is Sam Lee: match them by contributor_id 'c-sam'." in told
+    assert "\"Sam\" also fits Samantha Ortiz ('c-samantha'), less closely." in told
+
+
+def test_names_that_match_nothing_are_said_so(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=['{"type": "query", "person": "Zed", "component": "billing"}', _query(QUERY), ANSWER])
+    answer_question("If Zed left, who would know billing?", llm)
+
+    told = llm.received[1][-1].content
+    assert 'No one in the graph matches "Zed".' in told
+    assert 'No component is called "billing".' in told

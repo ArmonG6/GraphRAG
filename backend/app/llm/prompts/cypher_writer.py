@@ -10,6 +10,7 @@ pass the read-only check, and they run on the real graph in tests/test_cypher_wr
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import date
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -41,7 +42,10 @@ REMOVE, and never call procedures.
 e.g. AS person or AS reviews, put the most relevant rows first, and return at most 25 rows.
 - Show people by name, components by name and pull requests by number and title.
 - Leave out bots unless the question is about them.
-- Apply any time limit in the question to the dates in the graph.
+- Apply any time limit in the question to the dates in the graph. For a time relative to \
+now, such as "last year", use datetime() - duration(...), not a written-out date.
+- When you are told which person or component the question means, match it by the ID \
+given (contributor_id or component_key), not by name.
 - If this graph can't answer the question, return an empty query instead of guessing.
 
 Graph:
@@ -65,6 +69,17 @@ EXAMPLES: list[tuple[str, str]] = [
         "LIMIT 10",
     ),
     (
+        "Who else works on the components Sam works on?\n\n"
+        "(\"Sam\" in the question is Sam Lee: match them by contributor_id 'github:1001'.)",
+        "MATCH (sam:Contributor {contributor_id: 'github:1001'})-[:CONTRIBUTED_TO]->(c:Component)"
+        "<-[w:CONTRIBUTED_TO]-(p:Contributor)\n"
+        "WHERE p <> sam AND NOT coalesce(p.is_bot, false)\n"
+        "RETURN coalesce(p.name, p.login) AS person, count(DISTINCT c) AS shared_components,\n"
+        "       collect(DISTINCT c.name) AS components\n"
+        "ORDER BY shared_components DESC\n"
+        "LIMIT 10",
+    ),
+    (
         "How many bug fixes did Ada make in the cache component each year?",
         "MATCH (p:Contributor)-[:AUTHORED]->(c:Commit)-[:MODIFIES]->(:File)-[:BELONGS_TO]->(k:Component {name: 'cache'})\n"
         "WHERE (toLower(p.name) CONTAINS 'ada' OR toLower(p.login) CONTAINS 'ada') AND c.llm_category = 'bugfix'\n"
@@ -82,13 +97,18 @@ def _example_messages() -> list[BaseMessage]:
     return messages
 
 
-def build_messages(question: str, *, today: date, repo: str | None = None,
+def build_messages(question: str, *, today: date, repo: str | None = None, names: Sequence[str] = (),
                    failed: QueryResult | None = None) -> list[BaseMessage]:
-    """The prompt: rules and schema, the examples, the question, and a failed attempt if there was one."""
-    about = f"Today is {today.isoformat()}."
+    """The prompt: rules and schema, the examples, the question, and a failed attempt if there was one.
+
+    `names` says which people and components the question means, with their IDs in the graph.
+    """
+    about = [f"Today is {today.isoformat()}."]
     if repo:
-        about += f" The question is about the repository {repo}."
-    messages = [SystemMessage(content=SYSTEM_PROMPT), *_example_messages(), HumanMessage(content=f"{question}\n\n({about})")]
+        about.append(f"The question is about the repository {repo}.")
+    about.extend(names)
+    messages = [SystemMessage(content=SYSTEM_PROMPT), *_example_messages(),
+                HumanMessage(content=f"{question}\n\n(" + "\n".join(about) + ")")]
     if failed is not None and failed.error is not None:
         messages.append(AIMessage(content=CypherQuery(query=failed.query).model_dump_json()))
         messages.append(HumanMessage(content=(
@@ -99,13 +119,13 @@ def build_messages(question: str, *, today: date, repo: str | None = None,
 
 
 def write_cypher(question: str, llm: BaseChatModel, *, today: date, repo: str | None = None,
-                 failed: QueryResult | None = None) -> str | None:
+                 names: Sequence[str] = (), failed: QueryResult | None = None) -> str | None:
     """The LLM's query for `question`, or None if it wrote none. Never raises.
 
     `failed` is the previous attempt, to have the LLM fix it. An LLM failure or an empty
     query returns None, so the caller can stop instead of running nothing.
     """
-    messages = build_messages(question, today=today, repo=repo, failed=failed)
+    messages = build_messages(question, today=today, repo=repo, names=names, failed=failed)
     try:
         result = llm.with_structured_output(CypherQuery).invoke(messages)
     except Exception:  # noqa: BLE001 -- any LLM/parse failure means no query

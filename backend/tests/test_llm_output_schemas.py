@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from app.llm.llm_output_schemas import QueryPlan
 
 
-@pytest.mark.parametrize("query_type", ["structural", "topical", "unsupported"])
+@pytest.mark.parametrize("query_type", ["structural", "query", "topical", "unsupported"])
 def test_each_type_is_valid(query_type):
     assert QueryPlan(type=query_type).type == query_type
 
