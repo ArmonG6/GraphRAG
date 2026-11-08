@@ -106,6 +106,11 @@ Open `backend/.env` and fill in your Neo4j password, your OpenRouter key and you
 `PG_DSN` already matches the Postgres from step 3. Every command below reads this file, and the
 file is git-ignored.
 
+Some questions are answered with a database query the LLM writes. Those queries use the same Neo4j
+login, and can't change anything: each one is checked for writes before it's sent, and runs in a
+read-only transaction that Neo4j enforces. On Neo4j Enterprise or Aura you can also give them a
+login that can only read, with `NEO4J_READONLY_USER` and `NEO4J_READONLY_PASSWORD`.
+
 ## 5. Load a repository
 
 ### Ingest and summarize
