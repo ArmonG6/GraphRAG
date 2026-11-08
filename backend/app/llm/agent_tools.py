@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from langchain_core.tools import BaseTool, StructuredTool
 
+from app.llm.graph_schema import GRAPH_SCHEMA
 from retrieval import traversal, vector_search
 from retrieval.cypher_runner import DEFAULT_MAX_ROWS
 from retrieval.cypher_runner import run_cypher as _run_cypher
@@ -82,34 +83,17 @@ def _cypher(query: str):
     return result.model_dump_json(exclude_none=True), result
 
 
-# Plain string, not an f-string: the schema below is full of {braces}.
-RUN_CYPHER_DESCRIPTION = """\
+RUN_CYPHER_DESCRIPTION = f"""\
 Run a single read-only Cypher query against the contribution graph. Last resort:
 use only when no other tool answers the question. Write clauses (CREATE, MERGE,
-SET, DELETE, ...) and procedure calls are rejected; results are capped at MAX_ROWS rows.
+SET, DELETE, ...) and procedure calls are rejected; results are capped at {DEFAULT_MAX_ROWS} rows.
 On failure the result has ok=false and an error message you can use to fix the query.
 
 Graph schema:
-  (:Contributor {contributor_id, display_name, github_login, is_bot, first_active, last_active})
-  (:Commit {sha, message, summary, committed_at, additions, deletions, is_merge, is_excluded})
-  (:PullRequest {pr_key, number, title, summary, created_at, merged_at})
-  (:Issue) (:File {file_key, path}) (:Component {component_key, name, path_prefix})
-  (:Symbol) (:Repository) (:Identity)
-  (Contributor)-[:AUTHORED]->(Commit)
-  (Contributor)-[:OPENED]->(PullRequest)
-  (Contributor)-[:REVIEWED {state, submitted_at}]->(PullRequest)
-  (Contributor)-[:REPORTED]->(Issue)
-  (Contributor)-[:HAS_IDENTITY]->(Identity)
-  (Contributor)-[:EXPERT_IN {score, commit_count, lines_changed, review_count, last_active}]->(Component)
-  (PullRequest)-[:INCLUDES]->(Commit)
-  (PullRequest)-[:CLOSES]->(Issue)
-  (Commit)-[:MODIFIES {added, deleted, change_type}]->(File)
-  (File)-[:DEFINES]->(Symbol)
-  (File)-[:BELONGS_TO]->(Component)-[:PART_OF]->(Repository)
-Exclude noise with `WHERE NOT c.is_excluded` on commits and `NOT p.is_bot` on contributors.
+{GRAPH_SCHEMA}
 
 Args:
-    query: The Cypher query text.""".replace("MAX_ROWS", str(DEFAULT_MAX_ROWS))
+    query: The Cypher query text."""
 
 
 search_commits_by_topic = _tool(vector_search.search_commits_by_topic, _search_commits)
