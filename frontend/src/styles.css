@@ -2050,3 +2050,488 @@ body.resizing {
   font-size: 12px;
   color: var(--text-muted);
 }
+
+/* --- Sign-in page (Login.tsx) ------------------------------------------------ */
+
+.login {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  min-height: 100%;
+}
+
+/* Left: what the product does, and CGI's mission. */
+.login-brand {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  padding: 40px 48px;
+  overflow: hidden;
+  background: var(--surface-muted);
+  border-right: 1px solid var(--border);
+}
+
+/* A red to purple rule along the top, like the graph's colors. */
+.login-brand::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, var(--red), var(--purple));
+}
+
+.login-brand-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.login-product {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--red);
+}
+
+.login-pitch {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 520px;
+}
+
+.login-pitch h1 {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 3.2vw, 40px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.login-pitch p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 16px;
+}
+
+.login-graph {
+  width: 100%;
+  max-width: 440px;
+  margin-top: 28px;
+}
+
+.login-link {
+  stroke: url(#login-link);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+  opacity: 0.75;
+  animation: login-flow 6s linear infinite;
+}
+
+@keyframes login-flow {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+.login-node {
+  animation: fade-in 0.6s ease-out both;
+}
+
+.login-node rect,
+.login-node circle {
+  fill: var(--surface);
+  stroke: var(--purple);
+  stroke-width: 1.5;
+}
+
+.login-node.person circle {
+  stroke: var(--red);
+}
+
+.login-node text {
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+  fill: var(--text);
+}
+
+.login-node.person text {
+  fill: var(--red-dark);
+  font-size: 11px;
+}
+
+/* A white card on the grey side, with CGI's red down its left edge and a large quote mark. */
+.login-mission {
+  position: relative;
+  margin: 0;
+  padding: 15px 46px 15px 17px;
+  max-width: 456px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--red);
+  box-shadow: 0 6px 20px rgba(24, 24, 27, 0.06);
+  font-size: 14.25px;
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.login-mission::after {
+  content: "\201D";
+  position: absolute;
+  top: 4px;
+  right: 14px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 53px;
+  line-height: 1;
+  color: var(--red);
+  opacity: 0.18;
+  pointer-events: none;
+}
+
+.login-mission-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--red);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* A short rule after the label, fading to purple like the stripe at the top. */
+.login-mission-label::after {
+  content: "";
+  width: 27px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--red), var(--purple));
+}
+
+/* Right: the sign-in card. */
+.login-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 40px 24px;
+  background: var(--bg);
+}
+
+.login-card {
+  width: min(380px, 100%);
+}
+
+/* Only on narrow screens, where the left side is hidden. */
+.login-card-logo {
+  display: none;
+  margin-bottom: 20px;
+}
+
+.login-card h2 {
+  margin: 0 0 6px;
+  font-size: 24px;
+}
+
+.login-lead {
+  margin: 0 0 24px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.login-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.login-provider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.login-provider:hover:not(:disabled) {
+  border-color: var(--text-muted);
+  background: var(--surface-muted);
+}
+
+.login-provider:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.provider-mark {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.login-last {
+  margin-left: auto;
+  padding: 1px 6px;
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.login-email {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-email label {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-email input {
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+
+.login-email input:focus {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px var(--focus);
+}
+
+.login-email input[aria-invalid="true"] {
+  border-color: var(--red-dark);
+}
+
+.login-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--error-text);
+  font-size: 13px;
+}
+
+.login-error .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.login-primary {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 44px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 0;
+  background: var(--red);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.login-primary:hover:not(:disabled) {
+  background: var(--red-dark);
+}
+
+.login-primary:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.login-primary .spinner {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+}
+
+.login-text-button {
+  display: block;
+  margin: 12px auto 0;
+  padding: 4px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.login-text-button:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.login-trust {
+  list-style: none;
+  margin: 28px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.login-trust li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-trust .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--red);
+}
+
+.login-footer {
+  margin: 20px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.login-footer a {
+  color: var(--red-dark);
+  font-weight: 600;
+}
+
+.login-demo-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .login {
+    grid-template-columns: 1fr;
+  }
+
+  .login-brand {
+    display: none;
+  }
+
+  .login-card-logo {
+    display: block;
+  }
+
+  .login-panel {
+    justify-content: flex-start;
+    padding: 48px 16px 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-link,
+  .login-node {
+    animation: none;
+  }
+}
+
+/* --- Account menu (Account.tsx) --------------------------------------------- */
+
+.account {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.account-button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--chip-bg);
+  color: var(--red-dark);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.account-button:hover,
+.account-button[aria-expanded="true"] {
+  border-color: var(--red);
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 240px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  animation: fade-in 0.15s ease-out;
+}
+
+.account-who {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.account-who span {
+  color: var(--text-muted);
+}
+
+.account-method {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.account-menu button {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border: none;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-menu button:hover {
+  background: var(--surface-muted);
+  color: var(--red-dark);
+}
