@@ -69,3 +69,23 @@ export interface ChatResponse {
   /** Items cut per section to fit the size limit, e.g. {commits: 4}. */
   omitted: Record<string, number>;
 }
+
+// Live progress from POST /chat/stream (backend/app/llm/progress.py): one JSON object per line.
+
+/** A pipeline step that has finished. */
+export interface ProgressStep {
+  /** Pipeline node, e.g. "classify". */
+  step: string;
+  /** What was done, for the person asking, e.g. "Understood your question". */
+  label: string;
+  /** What it found, e.g. 'looking for work on "shallow clone"'. May be empty. */
+  detail: string;
+  seconds: number;
+}
+
+export type ProgressEvent =
+  /** `next`: the step now running, shown as in progress; null when nothing is left. */
+  | { type: "start"; next: string }
+  | ({ type: "step"; next: string | null } & ProgressStep)
+  | { type: "answer"; response: ChatResponse }
+  | { type: "error"; message: string };

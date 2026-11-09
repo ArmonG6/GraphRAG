@@ -1,0 +1,133 @@
+"""Live progress for one question: the pipeline's steps as they finish, in words for the client.
+
+stream_question() runs the same LangGraph pipeline as answer_question(), one node at a time
+(LangGraph's "updates" stream), and yields an event after each step:
+
+  {"type": "step", "step": "classify", "label": "Understood your question",
+   "detail": 'looking for work on "shallow clone"', "seconds": 1.3,
+   "next": "Searching commits and pull requests"}
+
+then a final {"type": "done", "state": <PipelineState>} that the API turns into its normal
+ChatResponse. `next` names the step that is now running (None after the last one), so the
+frontend can show it as in progress. Labels and details are written for the person asking:
+no node names, scores or IDs. The terminal step log (chain.py) is unchanged and still runs.
+"""
+
+import logging
+import time
+from collections.abc import Iterator
+from typing import Any
+
+from langchain_core.language_models.chat_models import BaseChatModel
+
+from app.llm.chain import PipelineState, build_pipeline, route_after_classify
+from app.llm.llm_provider import get_chat_model
+
+log = logging.getLogger(__name__)
+
+FIRST_STEP = "Understanding your question"
+
+# What runs next, shown as in progress until its event arrives.
+NEXT_LABEL = {
+    "retrieve_topical": "Searching commits and pull requests",
+    "retrieve_structural": "Looking up the contribution graph",
+    "assemble": "Gathering the evidence",
+    "generate": "Writing the answer",
+    "unsupported": "Preparing a reply",
+    "not_yet": "Preparing a reply",
+}
+
+
+def _count(n: int, word: str, plural: str | None = None) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {plural or word + 's'}"
+
+
+def _join(parts: list[str]) -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _describe_plan(state: PipelineState) -> str:
+    plan = state["plan"]
+    if plan.type == "unsupported":
+        return "this isn't a question about the repository's contributors or code"
+    if plan.type == "topical":
+        detail = f'looking for work on "{plan.topic_text}"'
+    elif plan.person or plan.component:
+        named = [f"{plan.person}" if plan.person else "", f'the "{plan.component}" component' if plan.component else ""]
+        detail = "looking up " + _join([n for n in named if n])
+    else:
+        detail = "looking at the whole repository"
+    if plan.time_range:
+        detail += f" ({plan.time_range})"
+    return detail
+
+
+def _describe_found(update: PipelineState) -> str:
+    found = []
+    for key, word, plural in (("commit_hits", "commit", None), ("pr_hits", "pull request", None),
+                              ("experts", "expert", None), ("contributors", "contributor", None)):
+        if key in update:
+            found.append(_count(len(update[key]), word, plural))
+    if "profile" in update:
+        profile = update["profile"]
+        found.append(f"{profile.contributor.display_name}'s activity" if profile else "no matching person")
+    return "found " + _join(found) if found else "nothing to look up"
+
+
+def describe_step(node: str, update: PipelineState, state: PipelineState) -> tuple[str, str]:
+    """(label, detail) for a finished node. `state` already includes `update`."""
+    if node == "classify":
+        return "Understood your question", _describe_plan(state)
+    if node == "retrieve_topical":
+        return "Searched commits and pull requests by meaning", _describe_found(update)
+    if node == "retrieve_structural":
+        return "Looked up the contribution graph", _describe_found(update)
+    if node == "assemble":
+        context = update["context"]
+        detail = f"{_count(len(context.citations), 'fact')}, each with a source"
+        if context.omitted:
+            detail += " (some results left out for length)"
+        return "Gathered the evidence", detail
+    if node == "generate":
+        answer = update["answer"]
+        if not state["context"].citations:
+            return "Prepared the answer", "nothing was found to cite"
+        return "Wrote the answer", f"cites {_count(len(answer.citations), 'source')}"
+    if node in ("unsupported", "not_yet"):
+        return "Prepared a reply", ""
+    return node, ""
+
+
+def next_step(node: str, state: PipelineState) -> str | None:
+    """Label of the node that runs after `node`, or None when the pipeline is finished."""
+    if node == "classify":
+        return NEXT_LABEL[route_after_classify(state)]
+    if node in ("retrieve_topical", "retrieve_structural"):
+        return NEXT_LABEL["assemble"]
+    if node == "assemble":
+        return NEXT_LABEL["generate"]
+    return None
+
+
+def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator[dict[str, Any]]:
+    """Answer `question`, yielding a step event as each pipeline step finishes, then a done event."""
+    llm = llm or get_chat_model()
+    log.info('=== Question: "%s" (model: %s, streamed)', question,
+             getattr(llm, "model_name", None) or type(llm).__name__)
+    yield {"type": "start", "next": FIRST_STEP}
+
+    state: PipelineState = {"question": question}
+    started = last = time.perf_counter()
+    for chunk in build_pipeline(llm).stream({"question": question}, stream_mode="updates"):
+        for node, update in chunk.items():
+            update = update or {}
+            state.update(update)
+            now = time.perf_counter()
+            label, detail = describe_step(node, update, state)
+            yield {"type": "step", "step": node, "label": label, "detail": detail,
+                   "seconds": round(now - last, 1), "next": next_step(node, state)}
+            last = now
+    log.info("=== Done in %.1fs", time.perf_counter() - started)
+    yield {"type": "done", "state": state}

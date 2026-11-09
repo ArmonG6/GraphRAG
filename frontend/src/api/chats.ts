@@ -3,11 +3,11 @@
 // changes this file and leaves the components alone.
 
 import { mockResponse } from "./mock";
-import type { ChatResponse } from "./types";
+import type { ChatResponse, ProgressStep } from "./types";
 
 export type ChatMessage =
   | { id: string; role: "user"; text: string }
-  | { id: string; role: "assistant"; response: ChatResponse }
+  | { id: string; role: "assistant"; response: ChatResponse; steps?: ProgressStep[] } // steps: how it was found; missing on older chats
   | { id: string; role: "error"; text: string };
 
 export interface Chat {

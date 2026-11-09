@@ -1,0 +1,86 @@
+import json
+
+from fastapi.testclient import TestClient
+
+from app import api
+from app.llm.chain import NOT_YET_ANSWER, UNSUPPORTED_ANSWER
+from app.llm.llm_provider import FakeChatModel
+
+client = TestClient(api.app)
+
+
+def _use_llm(monkeypatch, *responses):
+    monkeypatch.setattr(api, "get_chat_model", lambda: FakeChatModel(responses=list(responses)))
+
+
+def _events(question):
+    res = client.post("/chat/stream", json={"question": question})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/x-ndjson")
+    return [json.loads(line) for line in res.text.splitlines() if line.strip()]
+
+
+def test_stream_reports_each_step_then_the_same_answer_as_chat(monkeypatch):
+    llm = ('{"type": "structural", "component": "cache"}', "Ada Park [Contributor1] is the cache expert [Component1].")
+    _use_llm(monkeypatch, *llm)
+    events = _events("Who is the expert on the cache component?")
+
+    assert events[0] == {"type": "start", "next": "Understanding your question"}
+    steps = [e for e in events if e["type"] == "step"]
+    assert [s["step"] for s in steps] == ["classify", "retrieve_structural", "assemble", "generate"]
+    assert steps[0]["detail"] == 'looking up the "cache" component'
+    assert steps[1]["detail"].startswith("found ")
+    assert [s["next"] for s in steps] == ["Looking up the contribution graph", "Gathering the evidence",
+                                          "Writing the answer", None]
+    assert all(isinstance(s["seconds"], float) for s in steps)
+
+    final = events[-1]
+    assert final["type"] == "answer"
+    _use_llm(monkeypatch, *llm)
+    assert final["response"] == client.post("/chat", json={"question": "Who is the expert on the cache component?"}).json()
+
+
+def test_topic_question_says_what_it_searched_for(monkeypatch):
+    _use_llm(monkeypatch, '{"type": "topical", "topic_text": "caching logic"}', "Ada knows it [Contributor1].")
+    steps = [e for e in _events("Who knows the caching logic?") if e["type"] == "step"]
+    assert steps[0]["detail"] == 'looking for work on "caching logic"'
+    assert steps[0]["next"] == "Searching commits and pull requests"
+    assert "commit" in steps[1]["detail"] and "pull request" in steps[1]["detail"]
+
+
+def test_refused_question_stops_after_two_steps(monkeypatch):
+    _use_llm(monkeypatch, '{"type": "unsupported"}')
+    events = _events("Who is the worst developer?")
+    steps = [e for e in events if e["type"] == "step"]
+    assert [s["step"] for s in steps] == ["classify", "unsupported"]
+    assert steps[-1]["next"] is None
+    assert events[-1]["response"]["answer"] == UNSUPPORTED_ANSWER
+
+
+def test_crash_mid_stream_ends_with_an_error_event_without_internals(monkeypatch):
+    def crash(question, llm):
+        yield {"type": "start", "next": "Understanding your question"}
+        raise RuntimeError("neo4j password is hunter2")
+
+    monkeypatch.setattr(api, "stream_question", crash)
+    _use_llm(monkeypatch)
+    res = client.post("/chat/stream", json={"question": "Who knows caching?"})
+    lines = [json.loads(line) for line in res.text.splitlines() if line.strip()]
+    assert lines[0]["type"] == "start"
+    assert lines[-1] == {"type": "error", "message": api.FAILED_DETAIL}
+    assert "hunter2" not in res.text
+
+
+def test_stream_rejects_an_empty_question():
+    assert client.post("/chat/stream", json={"question": ""}).status_code == 422
+
+
+def test_whole_repository_question_ends_with_the_not_yet_reply(monkeypatch):
+    _use_llm(monkeypatch, '{"type": "structural"}')
+    events = _events("Who has the most commits?")
+    steps = [e for e in events if e["type"] == "step"]
+    assert [s["step"] for s in steps] == ["classify", "not_yet"]
+    assert steps[0]["detail"] == "looking at the whole repository"
+    assert steps[0]["next"] == "Preparing a reply"
+    assert steps[-1]["next"] is None
+    assert events[-1]["response"]["answer"] == NOT_YET_ANSWER
