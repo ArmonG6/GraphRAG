@@ -25,17 +25,19 @@ no node names, scores or IDs. The terminal step log (chain.py) is unchanged and 
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.llm.chain import PipelineState, build_pipeline, route_after_classify, route_after_query
 from app.llm.llm_provider import get_chat_model
+from app.llm.prompts.followup_rewriter import Turn
 
 log = logging.getLogger(__name__)
 
 FIRST_STEP = "Understanding your question"
+FOLLOW_UP_STEP = "Reading the chat so far"  # runs first when the question comes with a chat history
 
 # The pipeline step whose LLM output is the answer; other steps' LLM output (the classifier's
 # JSON, a written query) is never sent.
@@ -93,6 +95,10 @@ def _describe_found(update: PipelineState) -> str:
 
 def describe_step(node: str, update: PipelineState, state: PipelineState) -> tuple[str, str]:
     """(label, detail) for a finished node. `state` already includes `update`."""
+    if node == "understand":
+        if "asked" in update:
+            return "Understood your follow-up", f'read as "{update["question"]}"'
+        return "Read the chat so far", "the question stands on its own"
     if node == "classify":
         return "Understood your question", _describe_plan(state)
     if node == "retrieve_topical":
@@ -126,6 +132,8 @@ def describe_step(node: str, update: PipelineState, state: PipelineState) -> tup
 
 def next_step(node: str, state: PipelineState) -> str | None:
     """Label of the node that runs after `node`, or None when the pipeline is finished."""
+    if node == "understand":
+        return FIRST_STEP
     if node == "classify":
         return NEXT_LABEL[route_after_classify(state)]
     if node in ("retrieve_topical", "retrieve_structural"):
@@ -146,16 +154,22 @@ def _text(content: Any) -> str:
     return ""
 
 
-def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator[dict[str, Any]]:
-    """Answer `question`, yielding a step event as each pipeline step finishes, then a done event."""
-    llm = llm or get_chat_model()
-    log.info('=== Question: "%s" (model: %s, streamed)', question,
-             getattr(llm, "model_name", None) or type(llm).__name__)
-    yield {"type": "start", "next": FIRST_STEP}
+def stream_question(question: str, llm: BaseChatModel | None = None, *,
+                    history: Sequence[Turn] = ()) -> Iterator[dict[str, Any]]:
+    """Answer `question`, yielding a step event as each pipeline step finishes, then a done event.
 
-    state: PipelineState = {"question": question}
+    `history` is the chat before this question, as for answer_question(). Without it, the
+    follow-up step does nothing and reports no event.
+    """
+    llm = llm or get_chat_model()
+    after = f", after {_count(len(history), 'earlier message')}" if history else ""
+    log.info('=== Question: "%s" (model: %s, streamed%s)', question,
+             getattr(llm, "model_name", None) or type(llm).__name__, after)
+    yield {"type": "start", "next": FOLLOW_UP_STEP if history else FIRST_STEP}
+
+    state: PipelineState = {"question": question, "history": list(history)}
     started = last = time.perf_counter()
-    for mode, data in build_pipeline(llm).stream({"question": question}, stream_mode=["updates", "messages"]):
+    for mode, data in build_pipeline(llm).stream(dict(state), stream_mode=["updates", "messages"]):
         if mode == "messages":
             message, meta = data
             text = _text(message.content)
@@ -165,6 +179,8 @@ def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator
         for node, update in data.items():
             update = update or {}
             state.update(update)
+            if node == "understand" and not history:
+                continue  # a first question: nothing was done
             now = time.perf_counter()
             label, detail = describe_step(node, update, state)
             yield {"type": "step", "step": node, "label": label, "detail": detail,

@@ -68,6 +68,8 @@ export interface ChatResponse {
   edges: PathEdge[];
   /** Items cut per section to fit the size limit, e.g. {commits: 4}. */
   omitted: Record<string, number>;
+  /** A follow-up rewritten to stand on its own, as the answer read it; null or missing when answered as asked. */
+  understood_as?: string | null;
 }
 
 // Live progress from POST /chat/stream (backend/app/llm/progress.py): one JSON object per line.

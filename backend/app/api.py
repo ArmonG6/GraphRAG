@@ -26,6 +26,7 @@ from app.llm.chain import PipelineState, answer_question
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.llm_provider import get_chat_model
 from app.llm.progress import stream_question
+from app.llm.prompts.followup_rewriter import Turn
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1)
     history: list[ChatTurn] = Field(
         default_factory=list,
-        description="Earlier turns, oldest first. Accepted but not used yet: the pipeline answers each question on its own.",
+        description="Earlier turns, oldest first. A follow-up question is rewritten from the last few to stand on its own.",
     )
 
 
@@ -52,6 +53,10 @@ class ChatResponse(BaseModel):
     nodes: list[PathNode] = Field(default_factory=list)
     edges: list[PathEdge] = Field(default_factory=list)
     omitted: dict[str, int] = Field(default_factory=dict, description="Items cut per section, e.g. {'commits': 4}.")
+    understood_as: str | None = Field(
+        default=None,
+        description="A follow-up rewritten to stand on its own, as the answer read it; null when it was answered as asked.",
+    )
 
 
 STEP_LOG = "pipeline-steps"
@@ -105,23 +110,25 @@ def to_response(state: PipelineState) -> ChatResponse:
         nodes=answer.nodes,
         edges=answer.edges,
         omitted=context.omitted if context else {},
+        understood_as=state["question"] if "asked" in state else None,
     )
 
 
 @app.post("/chat")
 def chat(request: ChatRequest) -> ChatResponse:
     try:
-        state = answer_question(request.question, get_chat_model())
+        history = [Turn(turn.role, turn.content) for turn in request.history]
+        state = answer_question(request.question, get_chat_model(), history=history)
     except Exception:
         log.exception("Pipeline failed for question %r", request.question)
         raise HTTPException(status_code=502, detail=FAILED_DETAIL)
     return to_response(state)
 
 
-def _progress_lines(question: str) -> Iterator[str]:
+def _progress_lines(question: str, history: list[Turn]) -> Iterator[str]:
     """NDJSON lines: step events as the pipeline runs, then the answer (or an error)."""
     try:
-        for event in stream_question(question, get_chat_model()):
+        for event in stream_question(question, get_chat_model(), history=history):
             if event["type"] == "done":
                 event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
             yield json.dumps(event) + "\n"
@@ -138,5 +145,6 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     per finished step, then {"type": "answer", "response": <ChatResponse>} or
     {"type": "error", "message": ...}. See app/llm/progress.py.
     """
-    return StreamingResponse(_progress_lines(request.question), media_type="application/x-ndjson",
+    history = [Turn(turn.role, turn.content) for turn in request.history]
+    return StreamingResponse(_progress_lines(request.question, history), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

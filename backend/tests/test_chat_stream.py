@@ -60,7 +60,7 @@ def test_refused_question_stops_after_two_steps(monkeypatch):
 
 
 def test_crash_mid_stream_ends_with_an_error_event_without_internals(monkeypatch):
-    def crash(question, llm):
+    def crash(question, llm, **kwargs):
         yield {"type": "start", "next": "Understanding your question"}
         raise RuntimeError("neo4j password is hunter2")
 

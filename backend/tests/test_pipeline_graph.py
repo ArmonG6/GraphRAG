@@ -30,7 +30,7 @@ def test_route_after_classify(plan, node):
 
 def test_graph_has_the_planned_nodes():
     graph = build_pipeline(FakeChatModel()).get_graph()
-    assert set(graph.nodes) == {"__start__", "classify", "retrieve_topical", "retrieve_structural",
+    assert set(graph.nodes) == {"__start__", "understand", "classify", "retrieve_topical", "retrieve_structural",
                                 "retrieve_by_query", "assemble", "generate", "unsupported", "query_failed",
                                 "__end__"}
 
