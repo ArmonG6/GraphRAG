@@ -22,8 +22,9 @@ from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.llm.chain import PipelineState, answer_question
+from app.llm.chain import PipelineState, answer_question, evidence_for
 from app.llm.context_assembly import Citation, PathEdge, PathNode
+from app.llm.evidence import Evidence
 from app.llm.llm_provider import get_chat_model
 from app.llm.progress import stream_question
 from app.llm.prompts.followup_rewriter import Turn
@@ -53,6 +54,7 @@ class ChatResponse(BaseModel):
     nodes: list[PathNode] = Field(default_factory=list)
     edges: list[PathEdge] = Field(default_factory=list)
     omitted: dict[str, int] = Field(default_factory=dict, description="Items cut per section, e.g. {'commits': 4}.")
+    evidence: Evidence = Field(description="Every lookup made for the question, so each citation can be traced to one.")
     understood_as: str | None = Field(
         default=None,
         description="A follow-up rewritten to stand on its own, as the answer read it; null when it was answered as asked.",
@@ -110,6 +112,7 @@ def to_response(state: PipelineState) -> ChatResponse:
         nodes=answer.nodes,
         edges=answer.edges,
         omitted=context.omitted if context else {},
+        evidence=evidence_for(state),
         understood_as=state["question"] if "asked" in state else None,
     )
 

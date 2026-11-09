@@ -117,7 +117,7 @@ def test_a_query_that_writes_never_reaches_the_database(monkeypatch):
         def session(self, **kwargs):
             raise AssertionError("a query that writes must be rejected before it reaches Neo4j")
 
-    monkeypatch.setattr(chain, "run_cypher", lambda q: cypher_runner.run_cypher(q, driver=NoDatabase()))
+    monkeypatch.setattr(chain, "run_cypher", lambda query: cypher_runner.run_cypher(query, driver=NoDatabase()))
     llm = FakeChatModel(responses=[PLAN, _query("MATCH (n) DETACH DELETE n"), _query("MATCH (c:Component) SET c.name = 'x'")])
     state = answer_question(QUESTION, llm)
 

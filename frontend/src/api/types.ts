@@ -70,6 +70,46 @@ export interface ChatResponse {
   omitted: Record<string, number>;
   /** A follow-up rewritten to stand on its own, as the answer read it; null or missing when answered as asked. */
   understood_as?: string | null;
+  /** Every lookup made for the question. Missing on answers saved before it existed. */
+  evidence?: Evidence;
+}
+
+// --- Evidence pack (backend/app/llm/evidence.py) -------------------------------------------
+
+/** How the question was looked up. */
+export type Route =
+  | "topical" // a topic: search commits and pull requests by meaning
+  | "structural" // names a person or component: look them up in the graph
+  | "query" // counts, ranks, compares or asks what-if: a read-only query written for it
+  | "unsupported"; // not about the repository: refused
+
+/** One retrieval call made for the question: a tool from backend/app/llm/agent_tools.py. */
+export interface ToolCall {
+  /** search_commits_by_topic, search_prs_by_topic, get_experts_for_component,
+   *  get_component_contributors, get_contributor_activity or run_cypher. */
+  tool: string;
+  /** The pipeline step that made it, as in ProgressStep.step, e.g. "retrieve_topical". */
+  step: string;
+  /** The arguments it was called with. Never holds keys, passwords or connection settings. */
+  inputs: Record<string, unknown>;
+  /** How many results came back. */
+  result_count: number;
+  /** IDs of everything returned (commit SHAs, contributor_ids, component_keys, pr_keys, file_keys;
+   *  query rows as "row 1", "row 2", ...), so every citation can be traced to the call that produced it. */
+  returned_ids: string[];
+  duration_ms: number;
+  /** Why the call failed, e.g. "syntax: Invalid input 'RETRUN'"; null if it didn't. */
+  error: string | null;
+}
+
+export interface Evidence {
+  route: Route;
+  /** In the order they were made. Empty when nothing was looked up. */
+  tool_calls: ToolCall[];
+  /** Why nothing was looked up, when tool_calls is empty. */
+  empty_reason: string | null;
+  /** Tags the answer cites that no lookup returned. Empty when every citation traces to a call. */
+  untraced: string[];
 }
 
 // Live progress from POST /chat/stream (backend/app/llm/progress.py): one JSON object per line.

@@ -29,7 +29,10 @@ def test_refused_question_has_no_citations(monkeypatch):
     res = client.post("/chat", json={"question": "Who is the worst developer?", "history": []})
     assert res.status_code == 200
     assert res.json() == {"answer": UNSUPPORTED_ANSWER, "citations": {}, "nodes": [], "edges": [], "omitted": {},
-                          "understood_as": None}
+                          "understood_as": None,
+                          "evidence": {"route": "unsupported", "tool_calls": [], "untraced": [], "empty_reason": (
+                              "The question isn't about this repository's contributors or code, so nothing was "
+                              "looked up.")}}
 
 
 def test_empty_question_is_rejected():

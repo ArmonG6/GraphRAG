@@ -178,7 +178,9 @@ def stream_question(question: str, llm: BaseChatModel | None = None, *,
             continue
         for node, update in data.items():
             update = update or {}
-            state.update(update)
+            for key, value in update.items():
+                # Each step returns only its own lookups; the pipeline adds them up, and so must we.
+                state[key] = state.get(key, []) + value if key == "tool_calls" else value
             if node == "understand" and not history:
                 continue  # a first question: nothing was done
             now = time.perf_counter()
