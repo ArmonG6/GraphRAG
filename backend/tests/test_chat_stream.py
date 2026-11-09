@@ -3,8 +3,10 @@ import json
 from fastapi.testclient import TestClient
 
 from app import api
-from app.llm.chain import NOT_YET_ANSWER, UNSUPPORTED_ANSWER
+from app.llm import chain
+from app.llm.chain import QUERY_FAILED_ANSWER, UNSUPPORTED_ANSWER
 from app.llm.llm_provider import FakeChatModel
+from retrieval.models import QueryError, QueryResult
 
 client = TestClient(api.app)
 
@@ -75,12 +77,37 @@ def test_stream_rejects_an_empty_question():
     assert client.post("/chat/stream", json={"question": ""}).status_code == 422
 
 
-def test_whole_repository_question_ends_with_the_not_yet_reply(monkeypatch):
-    _use_llm(monkeypatch, '{"type": "structural"}')
+QUERY = "MATCH (p:Contributor)-[:AUTHORED]->(c:Commit) RETURN p.name AS person, count(c) AS commits"
+
+
+def test_whole_repository_question_runs_a_written_query(monkeypatch):
+    rows = [{"person": "Ada Park", "commits": 3}]
+    monkeypatch.setattr(chain, "run_cypher", lambda q: QueryResult(ok=True, query=q, columns=["person", "commits"], rows=rows))
+    _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}), "Ada Park made the most commits [Row1].")
     events = _events("Who has the most commits?")
     steps = [e for e in events if e["type"] == "step"]
-    assert [s["step"] for s in steps] == ["classify", "not_yet"]
+    assert [s["step"] for s in steps] == ["classify", "retrieve_by_query", "assemble", "generate"]
     assert steps[0]["detail"] == "looking at the whole repository"
-    assert steps[0]["next"] == "Preparing a reply"
-    assert steps[-1]["next"] is None
-    assert events[-1]["response"]["answer"] == NOT_YET_ANSWER
+    assert steps[0]["next"] == "Writing and running a query on the contribution graph"
+    assert steps[1]["detail"] == "found 1 row"
+    assert events[-1]["response"]["answer"] == "Ada Park made the most commits [Row1]."
+
+
+def test_a_query_that_finds_nothing_is_still_answered(monkeypatch):
+    monkeypatch.setattr(chain, "run_cypher", lambda q: QueryResult(ok=True, query=q, columns=["person"], rows=[]))
+    _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}), "The query found nobody.")
+    steps = [e for e in _events("Who has the most commits?") if e["type"] == "step"]
+    assert steps[1]["detail"] == "found no rows"
+    assert (steps[-1]["label"], steps[-1]["detail"]) == ("Wrote the answer", "explains what the query looked for")
+
+
+def test_a_query_that_cant_run_ends_with_the_standard_reply(monkeypatch):
+    failed = QueryResult(ok=False, query=QUERY, error=QueryError(kind="connection", message="Neo4j is unreachable"))
+    monkeypatch.setattr(chain, "run_cypher", lambda q: failed)
+    _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}))
+    events = _events("Who has the most commits?")
+    steps = [e for e in events if e["type"] == "step"]
+    assert [s["step"] for s in steps] == ["classify", "retrieve_by_query", "query_failed"]
+    assert steps[1]["detail"] == "the query couldn't be run" and steps[1]["next"] == "Preparing a reply"
+    assert "unreachable" not in json.dumps(events)
+    assert events[-1]["response"]["answer"] == QUERY_FAILED_ANSWER
