@@ -3,6 +3,8 @@ import { splitAnswer } from "./api/citations";
 import type { ChatResponse, Citation, ProgressStep } from "./api/types";
 import CitationChip from "./Chip";
 import Graph from "./Graph";
+import type { ChipContext } from "./Lookups";
+import WhyThesePeople from "./People";
 import { StepsSummary } from "./Progress";
 
 type Token = { type: "text"; text: string; bold: boolean } | { type: "citation"; citation: Citation };
@@ -184,17 +186,15 @@ export default function AssistantMessage({
   function toggle(id: string) {
     setSelectedId((current) => (current === id ? null : id));
   }
+  // Chips in the steps and the notes select facts the same way the answer's do.
+  const chips: ChipContext = { citations: response.citations, selectedId, onToggle: toggle };
 
   return (
     <div className="message assistant">
       <div className="bubble">
         <UnderstoodAs question={response.understood_as} />
         {/* Shown from the start, so the steps stay in view while the answer types out. */}
-        <StepsSummary
-          steps={steps}
-          evidence={response.evidence}
-          chips={{ citations: response.citations, selectedId, onToggle: toggle }}
-        />
+        <StepsSummary steps={steps} evidence={response.evidence} chips={chips} />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />
@@ -204,6 +204,8 @@ export default function AssistantMessage({
 
         {done && (
           <div className="reveal">
+            <WhyThesePeople people={response.evidence?.people ?? []} chips={chips} />
+
             {selectedId && (
               <dl className="detail">
                 <dt>{selectedCitation?.kind ?? selectedNode?.kind}</dt>

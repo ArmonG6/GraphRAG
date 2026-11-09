@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { Evidence, ProgressStep } from "./api/types";
 import Icon from "./Icon";
-import { type ChipContext, EvidenceCheck, formatMs, StepLookups } from "./Lookups";
+import { type ChipContext, EvidenceCheck, formatMs, StepLookups, WhyButton } from "./Lookups";
 
 // The backend's steps for one question (POST /chat/stream): live while it works, then kept
 // with the answer as "How this answer was found", each step with the lookups it made.
@@ -21,7 +21,9 @@ function seconds(n: number): string {
   return `${n.toFixed(1)}s`;
 }
 
-function DoneStep({ step, children }: { step: ProgressStep; children?: ReactNode }) {
+/** A finished step. `reason`, if given, sits behind a "Why?" after the detail (the classifier's, for its step). */
+function DoneStep({ step, reason, children }: { step: ProgressStep; reason?: string | null; children?: ReactNode }) {
+  const [showWhy, setShowWhy] = useState(false);
   return (
     <li className="step done">
       <span className="step-marker" aria-hidden>
@@ -29,7 +31,13 @@ function DoneStep({ step, children }: { step: ProgressStep; children?: ReactNode
       </span>
       <div className="step-text">
         <span className="step-label">{step.label}</span>
-        {step.detail && <span className="step-detail">{step.detail}</span>}
+        {(step.detail || reason) && (
+          <span className="step-detail">
+            {step.detail}
+            {reason && <WhyButton open={showWhy} onClick={() => setShowWhy((s) => !s)} />}
+          </span>
+        )}
+        {showWhy && <p className="why-text">{reason}</p>}
         {children}
       </div>
       <span className="step-time">{seconds(step.seconds)}</span>
@@ -106,7 +114,7 @@ export function StepsSummary({
         {steps.length > 0 && (
           <ol className="steps">
             {steps.map((s, i) => (
-              <DoneStep key={i} step={s}>
+              <DoneStep key={i} step={s} reason={s.step === "classify" ? evidence?.route_reason : null}>
                 <StepLookups calls={calls.filter((call) => call.step === s.step)} chips={chips} />
               </DoneStep>
             ))}

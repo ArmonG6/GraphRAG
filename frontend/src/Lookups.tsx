@@ -52,9 +52,19 @@ function citedById(citations: Record<string, Citation>): Map<string, Citation> {
   return new Map(Object.values(citations).map((c) => [idOf(c), c]));
 }
 
-/** One lookup: its tool, inputs, result count, time, any error, and the IDs it returned. */
+/** "Why?": opens a reason, closed until asked for. */
+export function WhyButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button className="why-button" aria-expanded={open} onClick={onClick}>
+      Why?
+    </button>
+  );
+}
+
+/** One lookup: its tool, inputs, result count, time, any error, the IDs it returned, and why it was made. */
 function Lookup({ call, chips }: { call: ToolCall; chips: ChipContext }) {
   const [showAll, setShowAll] = useState(false);
+  const [showWhy, setShowWhy] = useState(false);
   const byId = citedById(chips.citations);
   // Cited IDs first, as chips: they're what the answer rests on. The rest wait behind "+N more".
   const cited = call.returned_ids.filter((id) => byId.has(id));
@@ -69,7 +79,10 @@ function Lookup({ call, chips }: { call: ToolCall; chips: ChipContext }) {
         <span className="lookup-meta">
           {call.error ? "failed" : plural(call.result_count, "result")} · {formatMs(call.duration_ms)}
         </span>
+        {/* Answers saved before lookups had reasons have none. */}
+        {call.reason && <WhyButton open={showWhy} onClick={() => setShowWhy((s) => !s)} />}
       </div>
+      {showWhy && <p className="why-text">{call.reason}</p>}
 
       {Object.keys(inputs).length > 0 && (
         <p className="lookup-inputs">

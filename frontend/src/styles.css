@@ -1910,6 +1910,133 @@ body.resizing {
   outline-offset: 1px;
 }
 
+/* "Why?": a lookup's or the classifier's reason, closed until asked for. */
+.why-button {
+  margin-left: 4px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--red-dark);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.why-button[aria-expanded="true"] {
+  text-decoration: underline;
+}
+
+.why-button:focus-visible,
+.people-note summary:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 1px;
+}
+
+.why-text {
+  margin: 4px 0 0;
+  padding: 2px 0 2px 8px;
+  border-left: 2px solid var(--chip-hover);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* "Why these people" (People.tsx): under the answer, closed until clicked. */
+.people-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.people-note summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.people-note summary::-webkit-details-marker {
+  display: none;
+}
+
+.people-note summary:hover {
+  color: var(--text);
+}
+
+.people-note summary .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.people-note summary .icon:last-child {
+  margin-left: auto;
+  transition: transform 0.2s;
+}
+
+.people-note[open] summary .icon:last-child {
+  transform: rotate(180deg);
+}
+
+.people-note-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* One grid for the whole list, so every reason starts in the same column. */
+.people-note ul {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: baseline;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  list-style: none;
+}
+
+.people-note li {
+  display: contents;
+  line-height: 1.8;
+}
+
+.people-note-name,
+.people-note-reason {
+  line-height: 1.8;
+}
+
+.people-note-reason {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.people-note-foot {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  .people-note ul {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .people-note-reason {
+    margin-bottom: 8px;
+  }
+}
+
 /* Chips that show a person's or file's name, where no sentence around them does. */
 .chip.named {
   padding: 0 8px;
