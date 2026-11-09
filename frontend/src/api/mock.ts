@@ -8,6 +8,7 @@
 //   "error"                 -> rejects, to test error handling
 //   anything else           -> "what did Ada work on" answer
 
+import type { OnProgress } from "./client";
 import type { ChatRequest, ChatResponse } from "./types";
 
 const REPO = "acme/payments";
@@ -107,19 +108,64 @@ export function mockResponse(question: string): ChatResponse {
   return structuredClone(pickResponse(question));
 }
 
-export function mockChat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      try {
-        resolve(mockResponse(request.question));
-      } catch (err) {
-        reject(err);
-      }
-    }, 600 + Math.random() * 600);
+type MockStep = { step: string; label: string; detail: string; seconds: number; next: string | null };
 
+function count(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** The steps the real backend reports (backend/app/llm/progress.py), worded for the canned answer. */
+function mockSteps(question: string, response: ChatResponse): MockStep[] {
+  const nodes = (kind: string) => response.nodes.filter((n) => n.kind === kind).length;
+  const facts = Object.keys(response.citations).length;
+  const q = question.toLowerCase();
+  const topical = /\bprs?\b/.test(q) || q.includes("pull request");
+  const [lookup, detail] = topical
+    ? ["Searched commits and pull requests by meaning", `found ${count(nodes("commit"), "commit")} and ${count(nodes("pr"), "pull request")}`]
+    : ["Looked up the contribution graph", `found ${count(nodes("contributor"), "contributor")}`];
+  return [
+    {
+      step: "classify",
+      label: "Understood your question",
+      detail: topical ? 'looking for work on "retry backoff"' : 'looking up the "billing" component',
+      seconds: 1.1,
+      next: topical ? "Searching commits and pull requests" : "Looking up the contribution graph",
+    },
+    { step: topical ? "retrieve_topical" : "retrieve_structural", label: lookup, detail, seconds: 0.6, next: "Gathering the evidence" },
+    { step: "assemble", label: "Gathered the evidence", detail: `${count(facts, "fact")}, each with a source`, seconds: 0.1, next: "Writing the answer" },
+    { step: "generate", label: "Wrote the answer", detail: `cites ${count(facts, "source")}`, seconds: 1.8, next: null },
+  ];
+}
+
+// Scales the steps' times, so the demo moves along faster than a real question.
+const MOCK_SPEED = 0.5;
+
+export function mockChat(request: ChatRequest, signal?: AbortSignal, onProgress?: OnProgress): Promise<ChatResponse> {
+  return new Promise((resolve, reject) => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
     signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
       reject(new DOMException("Aborted", "AbortError"));
     });
+
+    let response: ChatResponse;
+    try {
+      response = mockResponse(request.question);
+    } catch (err) {
+      timers.push(setTimeout(() => reject(err), 600)); // fail after a short wait, like a real request
+      return;
+    }
+
+    onProgress?.({ type: "start", next: "Understanding your question" });
+    let at = 0;
+    for (const step of mockSteps(request.question, response)) {
+      at += step.seconds * 1000 * MOCK_SPEED;
+      timers.push(
+        setTimeout(() => {
+          onProgress?.({ type: "step", ...step });
+          if (step.next === null) resolve(response);
+        }, at),
+      );
+    }
   });
 }

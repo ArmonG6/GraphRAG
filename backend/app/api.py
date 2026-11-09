@@ -10,18 +10,22 @@ Then start the frontend with VITE_USE_MOCK=false in frontend/.env.local. Each qu
 steps are logged to this terminal; LOG_LEVEL in backend/.env sets how much.
 """
 
+import json
 import logging
 import os
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import TextIO
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.llm.chain import answer_question
+from app.llm.chain import PipelineState, answer_question
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.llm_provider import get_chat_model
+from app.llm.progress import stream_question
 
 log = logging.getLogger(__name__)
 
@@ -88,14 +92,11 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/chat")
-def chat(request: ChatRequest) -> ChatResponse:
-    try:
-        state = answer_question(request.question, get_chat_model())
-    except Exception:
-        log.exception("Pipeline failed for question %r", request.question)
-        raise HTTPException(status_code=502, detail="The answer could not be generated. Check the backend logs.")
+FAILED_DETAIL = "The answer could not be generated. Check the backend logs."
 
+
+def to_response(state: PipelineState) -> ChatResponse:
+    """The pipeline's final state, in the shape the frontend reads (frontend/src/api/types.ts)."""
     answer = state["answer"]
     context = state.get("context")  # absent when the question was refused before retrieval
     return ChatResponse(
@@ -105,3 +106,37 @@ def chat(request: ChatRequest) -> ChatResponse:
         edges=answer.edges,
         omitted=context.omitted if context else {},
     )
+
+
+@app.post("/chat")
+def chat(request: ChatRequest) -> ChatResponse:
+    try:
+        state = answer_question(request.question, get_chat_model())
+    except Exception:
+        log.exception("Pipeline failed for question %r", request.question)
+        raise HTTPException(status_code=502, detail=FAILED_DETAIL)
+    return to_response(state)
+
+
+def _progress_lines(question: str) -> Iterator[str]:
+    """NDJSON lines: step events as the pipeline runs, then the answer (or an error)."""
+    try:
+        for event in stream_question(question, get_chat_model()):
+            if event["type"] == "done":
+                event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
+            yield json.dumps(event) + "\n"
+    except Exception:
+        log.exception("Pipeline failed for question %r", question)
+        yield json.dumps({"type": "error", "message": FAILED_DETAIL}) + "\n"
+
+
+@app.post("/chat/stream")
+def chat_stream(request: ChatRequest) -> StreamingResponse:
+    """Same answer as /chat, plus live progress: one JSON object per line (NDJSON).
+
+    {"type": "start", "next": ...}, then {"type": "step", "label", "detail", "seconds", "next"}
+    per finished step, then {"type": "answer", "response": <ChatResponse>} or
+    {"type": "error", "message": ...}. See app/llm/progress.py.
+    """
+    return StreamingResponse(_progress_lines(request.question), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

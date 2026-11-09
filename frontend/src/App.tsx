@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type UIEvent, type WheelEvent } from "react";
 import { askQuestion } from "./api/client";
 import { loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
 import {
@@ -13,11 +13,12 @@ import {
   suggestionsFor,
   type RepoStatus,
 } from "./api/repos";
-import type { ChatTurn } from "./api/types";
+import type { ChatTurn, ProgressStep } from "./api/types";
 import AddRepoDialog from "./AddRepoDialog";
 import AssistantMessage from "./AssistantMessage";
 import Icon from "./Icon";
 import IngestionProgress from "./IngestionProgress";
+import { LiveProgress } from "./Progress";
 import RepoPicker from "./RepoPicker";
 import Sidebar from "./Sidebar";
 
@@ -29,6 +30,12 @@ const TOAST_MS = 6000;
 
 // How often the simulated ingestion moves on.
 const INGESTION_TICK_MS = 250;
+
+// What the backend has done so far for a question, and what it is doing now (null: nothing left).
+type Progress = { steps: ProgressStep[]; next: string | null };
+
+// Scrolling back down to within this many pixels of the bottom follows new text again.
+const STICK_PX = 40;
 
 // A short message above the composer, with one action.
 type Toast =
@@ -56,6 +63,8 @@ export default function App() {
   const [input, setInput] = useState("");
   // Chats waiting for an answer. An answer lands in its own chat, even if another chat is open by then.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // Live progress per pending chat, keyed like `pending`.
+  const [progress, setProgress] = useState<ReadonlyMap<string, Progress>>(new Map());
   // The newest answer, which types itself out; answers reopened from the history show at once.
   const [freshId, setFreshId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
@@ -68,10 +77,14 @@ export default function App() {
   const [progressFor, setProgressFor] = useState<string | null>(null);
   const lastStatus = useRef(new Map<string, RepoStatus>(repos.map((r) => [r.fullName, r.status])));
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Follow new text only while the reader is at the bottom; scrolling up stops it until they come back.
+  const stickToBottom = useRef(true);
+  const lastScrollTop = useRef(0);
 
   const active = chats.find((chat) => chat.id === activeId && !chat.deletedAt) ?? null;
   const messages = active?.messages ?? [];
   const loading = active !== null && pending.has(active.id);
+  const activeProgress = active ? progress.get(active.id) : undefined;
 
   useEffect(() => {
     saveChats(chats);
@@ -105,20 +118,37 @@ export default function App() {
     lastStatus.current = new Map(repos.map((r) => [r.fullName, r.status]));
   }, [repos, progressFor]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, loading]);
+  // Called as answers and steps arrive and while an answer types out. Instant, not smooth:
+  // a smooth scroll still moving would read as the reader scrolling away.
+  const followBottom = useCallback(() => {
+    if (stickToBottom.current) bottomRef.current?.scrollIntoView({ block: "end" });
+  }, []);
+
+  useEffect(followBottom, [followBottom, activeId, messages.length, loading, activeProgress?.steps.length]);
+
+  // The app only ever scrolls down, so any move up is the reader: stop following at once.
+  // (A wheel or trackpad moves a few pixels at a time; waiting until they are far from the
+  // bottom let the next word pull them back.)
+  function onMessagesScroll(e: UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // Moved up but still exactly at the bottom: the page got shorter (the steps gave way to the
+    // answer) and the browser moved up with it, not the reader.
+    if (el.scrollTop < lastScrollTop.current - 1 && fromBottom > 1) stickToBottom.current = false;
+    else if (fromBottom < STICK_PX) stickToBottom.current = true;
+    lastScrollTop.current = el.scrollTop;
+  }
+
+  // A wheel or swipe up stops following even before the page moves, e.g. mid-word.
+  function stopFollowing(e: WheelEvent<HTMLDivElement>) {
+    if (e.deltaY < 0) stickToBottom.current = false;
+  }
 
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), TOAST_MS);
     return () => clearTimeout(timer);
   }, [toast]);
-
-  // Called while an answer types out, so the newest text stays in view.
-  const scrollToBottom = useCallback(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, []);
 
   function addMessage(chatId: string, message: ChatMessage) {
     const at = new Date().toISOString();
@@ -143,12 +173,23 @@ export default function App() {
     }
     const id = chatId;
 
+    stickToBottom.current = true; // asking a question brings the reader back to the newest messages
     addMessage(id, { id: newId(), role: "user", text: question });
     setInput("");
     setPending((prev) => new Set(prev).add(id));
+    const steps: ProgressStep[] = [];
+    const showProgress = (next: string | null) =>
+      setProgress((prev) => new Map(prev).set(id, { steps: [...steps], next }));
+    showProgress("Understanding your question");
     try {
-      const response = await askQuestion({ question, history, repo });
-      const message: ChatMessage = { id: newId(), role: "assistant", response };
+      const response = await askQuestion({ question, history, repo }, undefined, (event) => {
+        if (event.type === "step") {
+          const { step, label, detail, seconds } = event;
+          steps.push({ step, label, detail, seconds });
+        }
+        showProgress(event.next);
+      });
+      const message: ChatMessage = { id: newId(), role: "assistant", response, steps };
       addMessage(id, message);
       setFreshId(message.id);
     } catch (err) {
@@ -157,6 +198,11 @@ export default function App() {
     } finally {
       setPending((prev) => {
         const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setProgress((prev) => {
+        const next = new Map(prev);
         next.delete(id);
         return next;
       });
@@ -224,12 +270,14 @@ export default function App() {
   }
 
   function startNewChat() {
+    stickToBottom.current = true;
     setActiveId(null);
     setInput("");
     closeSidebarOnNarrowScreen();
   }
 
   function openChat(id: string) {
+    stickToBottom.current = true;
     setActiveId(id);
     const repo = chats.find((chat) => chat.id === id)?.repo;
     if (repo !== undefined) setSelectedRepo(repo);
@@ -316,7 +364,7 @@ export default function App() {
           )}
         </header>
 
-        <div className="messages">
+        <div className="messages" onScroll={onMessagesScroll} onWheel={stopFollowing}>
           <div className="messages-inner">
             {messages.length === 0 && !loading && (
               <div className="empty">
@@ -349,8 +397,9 @@ export default function App() {
                 <AssistantMessage
                   key={m.id}
                   response={m.response}
+                  steps={m.steps ?? []}
                   animate={m.id === freshId}
-                  onGrow={scrollToBottom}
+                  onGrow={followBottom}
                 />
               ),
             )}
@@ -358,11 +407,15 @@ export default function App() {
             {loading && (
               <div className="message assistant">
                 <div className="bubble">
-                  <span className="typing" aria-label="Thinking">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
+                  {activeProgress ? (
+                    <LiveProgress steps={activeProgress.steps} next={activeProgress.next} />
+                  ) : (
+                    <span className="typing" aria-label="Thinking">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                  )}
                 </div>
               </div>
             )}

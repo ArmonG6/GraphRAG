@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { splitAnswer } from "./api/citations";
-import type { ChatResponse, Citation } from "./api/types";
+import type { ChatResponse, Citation, ProgressStep } from "./api/types";
 import Graph from "./Graph";
+import { StepsSummary } from "./Progress";
 
 type Token = { type: "text"; text: string; bold: boolean } | { type: "citation"; citation: Citation };
 
@@ -78,10 +79,13 @@ function prefersReducedMotion() {
 // animate: type the answer out. Only a new answer does; one reopened from the history shows at once.
 export default function AssistantMessage({
   response,
+  steps,
   animate,
   onGrow,
 }: {
   response: ChatResponse;
+  /** How the answer was found; empty for answers saved before steps were kept. */
+  steps: ProgressStep[];
   animate: boolean;
   onGrow: () => void;
 }) {
@@ -144,6 +148,8 @@ export default function AssistantMessage({
 
         {done && (
           <div className="reveal">
+            <StepsSummary steps={steps} />
+
             {selectedId && (
               <dl className="detail">
                 <dt>{selectedCitation?.kind ?? selectedNode?.kind}</dt>

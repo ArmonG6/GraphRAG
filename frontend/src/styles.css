@@ -1557,6 +1557,185 @@ body.resizing {
   }
 }
 
+/* --- Answer steps (Progress.tsx) ------------------------------------------- */
+
+/* A short timeline: a marker per step, joined by a line, red when done. */
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: min(440px, 100%);
+}
+
+.message.assistant .bubble:has(> .steps) {
+  width: min(480px, 85%);
+}
+
+.step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 10px;
+  padding-bottom: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  animation: fade-in 0.3s ease-out;
+}
+
+.step:last-child {
+  padding-bottom: 0;
+}
+
+/* The line down to the next step. */
+.step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 9.5px;
+  top: 22px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--border);
+}
+
+.step.done:not(:last-child)::before {
+  background: var(--chip-hover);
+}
+
+.step-marker {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+
+.step.done .step-marker {
+  border-radius: 50%;
+  background: var(--chip-bg);
+  color: var(--red);
+}
+
+.step.done .step-marker .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+
+.step-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.step-label {
+  font-weight: 600;
+}
+
+.step-detail {
+  color: var(--text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* The step running now: its label shimmers from red to purple. */
+.step.running .step-label {
+  background: linear-gradient(90deg, var(--text-muted) 30%, var(--red) 50%, var(--purple) 60%, var(--text-muted) 80%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 1.8s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+.step-time {
+  padding-top: 1px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Kept with the answer, closed until clicked. */
+.steps-summary {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.steps-summary summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.steps-summary summary::-webkit-details-marker {
+  display: none;
+}
+
+.steps-summary summary:hover {
+  color: var(--text);
+}
+
+.steps-summary summary .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.steps-summary summary .icon:last-child {
+  margin-left: auto;
+  transition: transform 0.2s;
+}
+
+.steps-summary[open] summary .icon:last-child {
+  transform: rotate(180deg);
+}
+
+.steps-summary-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.steps-summary-meta::before {
+  content: "·";
+  margin-right: 8px;
+}
+
+.steps-summary .steps {
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+
+.steps-summary .step {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step,
+  .step-marker .spinner {
+    animation: none;
+  }
+
+  .step.running .step-label {
+    animation: none;
+    background: none;
+    color: var(--text-muted);
+  }
+}
+
 /* --- Composer ------------------------------------------------------------- */
 
 .composer {
