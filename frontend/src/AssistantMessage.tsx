@@ -220,6 +220,11 @@ export default function AssistantMessage({
   return (
     <div className="message assistant">
       <div className="bubble">
+        {response.understood_as && (
+          <p className="understood" title="This follow-up was rewritten from the chat so far, then answered as this question.">
+            Understood as: “{response.understood_as}”
+          </p>
+        )}
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />
