@@ -114,19 +114,32 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None) -> Pi
     calls = calls or ToolCallLog("retrieve_structural")
     update: PipelineState = {"notes": _time_notes(plan), "tool_calls": calls.calls}
     if plan.person:
-        update["profile"] = calls.run("get_contributor_activity", traversal.get_contributor_activity, name=plan.person)
+        update["profile"] = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'The question names "{plan.person}", so find who that is and what they have worked on.')
     if not plan.component:
         return update
     key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
-        found = retrieve_topical(topical, calls)
+        found = retrieve_topical(topical, calls, search_reason=(
+            f'No component is called "{plan.component}", so search commit summaries for it instead.'))
         notes = update["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
         return {**update, **found, "notes": notes, "plan": topical}
-    update["experts"] = calls.run("get_experts_for_component", traversal.get_experts_for_component, component=key)
-    update["contributors"] = calls.run("get_component_contributors", traversal.get_component_contributors, component=key)
+    name = _component_name(key)
+    update["experts"] = calls.run(
+        "get_experts_for_component", traversal.get_experts_for_component, component=key,
+        reason=f"The question asks about the {name} component, so find who knows it best.")
+    update["contributors"] = calls.run(
+        "get_component_contributors", traversal.get_component_contributors, component=key,
+        reason=f"Find everyone who has worked on {name}, not only its experts.")
     return update
+
+
+def _component_name(key: str) -> str:
+    """'acme/shop:cache' -> 'cache'."""
+    return key.split(":", 1)[-1]
 
 
 def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], limit: int) -> list[str]:
@@ -141,12 +154,14 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
     return (specific or ranked)[:limit]
 
 
-def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None) -> PipelineState:
+def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
+                     search_reason: str | None = None) -> PipelineState:
     """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
 
     Search finds what the question is about; the expertise scores come from each
     component's whole history, not only from the matching commits. Every lookup is
-    recorded in `calls` and returned as "tool_calls", for the evidence pack.
+    recorded in `calls` and returned as "tool_calls", for the evidence pack; `search_reason`
+    replaces the commit search's usual reason, when another step searches instead.
     """
     calls = calls or ToolCallLog("retrieve_topical")
     topic = plan.topic_text or ""
@@ -156,13 +171,18 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None) -> Pipel
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
     scope = {"topic": topic, "repo": plan.repo, "component": component}
-    commit_hits = calls.run("search_commits_by_topic", vector_search.search_commits_by_topic, **scope)
-    pr_hits = calls.run("search_prs_by_topic", vector_search.search_prs_by_topic, **scope)
-    experts = [
-        row
-        for key in top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)
-        for row in calls.run("get_experts_for_component", traversal.get_experts_for_component, component=key)
-    ]
+    commit_hits = calls.run(
+        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
+        reason=search_reason or f'Find the commits whose summaries are closest in meaning to "{topic}".')
+    pr_hits = calls.run(
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope,
+        reason=f'Find pull requests about "{topic}", which also show who reviewed the work.')
+    experts: list[ExpertRow] = []
+    for rank, key in enumerate(top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)):
+        experts += calls.run(
+            "get_experts_for_component", traversal.get_experts_for_component, component=key,
+            reason=f"The matches touched {_component_name(key)} {'most' if rank == 0 else 'next most'}, "
+                   "so find who knows it best.")
     update: PipelineState = {
         "commit_hits": commit_hits,
         "pr_hits": pr_hits,
@@ -171,7 +191,9 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None) -> Pipel
         "tool_calls": calls.calls,
     }
     if plan.person:
-        update["profile"] = calls.run("get_contributor_activity", traversal.get_contributor_activity, name=plan.person)
+        update["profile"] = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'The question also names "{plan.person}", so look up what they have worked on.')
     return update
 
 
@@ -184,7 +206,9 @@ def names_in_graph(plan: QueryPlan, calls: ToolCallLog | None = None) -> list[st
     calls = calls or ToolCallLog("retrieve_by_query")
     found: list[str] = []
     if plan.person:
-        profile = calls.run("get_contributor_activity", traversal.get_contributor_activity, name=plan.person)
+        profile = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'Find who "{plan.person}" is, so the query can match them exactly.')
         if profile is None:
             found.append(f'No one in the graph matches "{plan.person}".')
         else:
@@ -223,7 +247,9 @@ def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> Pip
             break
         log.info("   query (LLM, %.1fs):\n%s", took, "\n".join(f"     {line}" for line in query.splitlines()))
         start = time.perf_counter()
-        result = calls.run("run_cypher", run_cypher, query=query)
+        reason = ("No fixed lookup can answer this, so run a read-only query written for the question."
+                  if failed is None else f"The first query failed ({failed.error.kind}), so run the corrected one.")
+        result = calls.run("run_cypher", run_cypher, query=query, reason=reason)
         took = time.perf_counter() - start
         if result.ok:
             log.info("   found %s (%.1fs)%s", _plural(len(result.rows), "row"), took,
@@ -327,6 +353,8 @@ def build_pipeline(llm: BaseChatModel):
         start = time.perf_counter()
         plan = classify_question(state["question"], llm)
         log.info("1. Classify (LLM, %.1fs): %s", time.perf_counter() - start, describe_plan(plan))
+        if plan.reason:
+            log.info("   why: %s", plan.reason)
         return {"plan": plan}
 
     def search(state: PipelineState) -> PipelineState:
@@ -439,7 +467,9 @@ def evidence_for(state: PipelineState) -> Evidence:
     plan = state.get("plan")
     route = ROUTE_OF_STEP[route_after_classify(state)] if plan is not None else "unsupported"
     answer = state.get("answer")
-    return build_evidence(route, state.get("tool_calls", []), answer.citations if answer else [])
+    return build_evidence(route, state.get("tool_calls", []), answer.citations if answer else [],
+                          route_reason=plan.reason if plan is not None else None,
+                          people=answer.people if answer else [])
 
 
 # --- Entry point ----------------------------------------------------------------------

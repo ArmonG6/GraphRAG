@@ -88,6 +88,8 @@ export interface ToolCall {
   /** search_commits_by_topic, search_prs_by_topic, get_experts_for_component,
    *  get_component_contributors, get_contributor_activity or run_cypher. */
   tool: string;
+  /** Why the call was made, in one short sentence. */
+  reason: string;
   /** The pipeline step that made it, as in ProgressStep.step, e.g. "retrieve_topical". */
   step: string;
   /** The arguments it was called with. Never holds keys, passwords or connection settings. */
@@ -102,14 +104,27 @@ export interface ToolCall {
   error: string | null;
 }
 
+/** One line of the answer's "Why these people" note. */
+export interface PersonReason {
+  name: string;
+  /** From the line's [Contributor] tag, if it has one. */
+  contributor_id: string | null;
+  /** The evidence, with citation tags like the answer's, e.g. "3 of the matching commits [Commit1]." */
+  reason: string;
+}
+
 export interface Evidence {
   route: Route;
+  /** The classifier's one-sentence reason for the route. */
+  route_reason: string | null;
   /** In the order they were made. Empty when nothing was looked up. */
   tool_calls: ToolCall[];
   /** Why nothing was looked up, when tool_calls is empty. */
   empty_reason: string | null;
   /** Tags the answer cites that no lookup returned. Empty when every citation traces to a call. */
   untraced: string[];
+  /** The answer's "Why these people" note, split off the answer: each person it names, tied to cited facts. */
+  people: PersonReason[];
 }
 
 // Live progress from POST /chat/stream (backend/app/llm/progress.py): one JSON object per line.

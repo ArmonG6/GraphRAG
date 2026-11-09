@@ -154,7 +154,7 @@ def test_returned_ids_of_a_pull_request_include_its_people_and_commits():
 
 
 def test_a_cited_fact_no_lookup_returned_is_flagged():
-    call = ToolCall(tool="get_experts_for_component", step="retrieve_structural", inputs={}, result_count=1,
+    call = ToolCall(tool="get_experts_for_component", reason="r", step="retrieve_structural", inputs={}, result_count=1,
                     returned_ids=["c-ada", "acme/shop:cache"], duration_ms=1)
     cited = [Citation(label="Contributor1", kind="contributor", ref_id="c-ada", title="Ada Park"),
              Citation(label="Contributor2", kind="contributor", ref_id="c-zed", title="Zed"),
@@ -164,9 +164,10 @@ def test_a_cited_fact_no_lookup_returned_is_flagged():
 
 def test_a_tool_call_log_records_inputs_without_empty_ones():
     calls = ToolCallLog("retrieve_topical")
-    assert calls.run("search_commits_by_topic", lambda topic, repo, component: [], topic="x", repo=None, component=None) == []
+    assert calls.run("search_commits_by_topic", lambda topic, repo, component: [], reason="Find x.",
+                     topic="x", repo=None, component=None) == []
     [call] = calls.calls
-    assert (call.inputs, call.result_count, call.returned_ids) == ({"topic": "x"}, 0, [])
+    assert (call.reason, call.inputs, call.result_count, call.returned_ids) == ("Find x.", {"topic": "x"}, 0, [])
 
 
 # --- The API -------------------------------------------------------------------------------------
@@ -178,5 +179,5 @@ def test_chat_returns_the_evidence_pack(monkeypatch):
     evidence = body["evidence"]
     assert evidence["route"] == "structural" and evidence["untraced"] == []
     assert [c["tool"] for c in evidence["tool_calls"]] == ["get_experts_for_component", "get_component_contributors"]
-    assert set(evidence["tool_calls"][0]) == {"tool", "step", "inputs", "result_count", "returned_ids",
+    assert set(evidence["tool_calls"][0]) == {"tool", "reason", "step", "inputs", "result_count", "returned_ids",
                                               "duration_ms", "error"}

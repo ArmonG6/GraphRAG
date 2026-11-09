@@ -30,7 +30,8 @@ def test_refused_question_has_no_citations(monkeypatch):
     assert res.status_code == 200
     assert res.json() == {"answer": UNSUPPORTED_ANSWER, "citations": {}, "nodes": [], "edges": [], "omitted": {},
                           "understood_as": None,
-                          "evidence": {"route": "unsupported", "tool_calls": [], "untraced": [], "empty_reason": (
+                          "evidence": {"route": "unsupported", "route_reason": None, "tool_calls": [], "untraced": [],
+                                       "people": [], "empty_reason": (
                               "The question isn't about this repository's contributors or code, so nothing was "
                               "looked up.")}}
 
