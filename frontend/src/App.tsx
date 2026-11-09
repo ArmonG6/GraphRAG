@@ -14,6 +14,8 @@ import {
   type RepoStatus,
 } from "./api/repos";
 import type { ChatTurn, ProgressStep } from "./api/types";
+import type { Session } from "./api/session";
+import Account from "./Account";
 import AddRepoDialog from "./AddRepoDialog";
 import AssistantMessage from "./AssistantMessage";
 import Icon from "./Icon";
@@ -56,7 +58,7 @@ function toHistory(messages: ChatMessage[]): ChatTurn[] {
   );
 }
 
-export default function App() {
+export default function App({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
   const [chats, setChats] = useState<Chat[]>(loadChats);
   // null: a new chat, saved to the history when its first question is sent.
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -362,6 +364,7 @@ export default function App() {
               <span aria-hidden>+</span> New chat
             </button>
           )}
+          <Account session={session} onSignOut={onSignOut} />
         </header>
 
         <div className="messages" onScroll={onMessagesScroll} onWheel={stopFollowing}>
