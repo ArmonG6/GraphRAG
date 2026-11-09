@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { splitAnswer } from "./api/citations";
 import type { ChatResponse, Citation, ProgressStep } from "./api/types";
+import CitationChip from "./Chip";
 import Graph from "./Graph";
 import { StepsSummary } from "./Progress";
 
@@ -26,49 +27,6 @@ function answerTokens(response: ChatResponse): Token[] {
   });
 }
 
-// The answer already names each person, file and component in words, so their chips
-// show only an icon; commits and PRs show their short ID.
-function ChipLabel({ citation }: { citation: Citation }) {
-  switch (citation.kind) {
-    case "commit":
-      return <>{citation.ref_id.slice(0, 7)}</>;
-    case "pr":
-      return <>#{citation.ref_id.split("#").pop()}</>;
-    case "row":
-      return <>{citation.label.replace(/^Row/, "row ")}</>;
-    case "component":
-      // Named, like a commit's short SHA: several folder icons in a row couldn't be told apart.
-      return (
-        <>
-          <ChipIcon kind="component" />
-          {citation.title || citation.ref_id.split(":").pop()}
-        </>
-      );
-    default:
-      return <ChipIcon kind={citation.kind} />;
-  }
-}
-
-function ChipIcon({ kind }: { kind: "contributor" | "component" | "file" }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden>
-      {kind === "contributor" ? (
-        <>
-          <circle cx="8" cy="5" r="2.75" />
-          <path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5" />
-        </>
-      ) : kind === "file" ? (
-        <>
-          <path d="M4 1.75h5l3 3v9.5H4z" />
-          <path d="M9 1.75v3h3" />
-        </>
-      ) : (
-        <path d="M1.75 4.25h4.5l1.5 1.5h6.5v8H1.75z" />
-      )}
-    </svg>
-  );
-}
-
 // fresh: the token was just revealed, so it fades in; tokens already on screen don't fade again.
 function TokenView({
   token,
@@ -87,15 +45,12 @@ function TokenView({
   }
   const { citation } = token;
   return (
-    <button
-      className={`chip chip-${citation.kind}${selectedId === citation.ref_id ? " active" : ""}${fresh ? " word-in" : ""}`}
-      onClick={() => onToggle?.(citation.ref_id)}
-      title={citation.title}
-      aria-label={`${citation.kind}: ${citation.title}`}
-      tabIndex={onToggle ? undefined : -1}
-    >
-      <ChipLabel citation={citation} />
-    </button>
+    <CitationChip
+      citation={citation}
+      active={selectedId === citation.ref_id}
+      onClick={onToggle && (() => onToggle(citation.ref_id))}
+      className={fade}
+    />
   );
 }
 
@@ -234,6 +189,12 @@ export default function AssistantMessage({
     <div className="message assistant">
       <div className="bubble">
         <UnderstoodAs question={response.understood_as} />
+        {/* Shown from the start, so the steps stay in view while the answer types out. */}
+        <StepsSummary
+          steps={steps}
+          evidence={response.evidence}
+          chips={{ citations: response.citations, selectedId, onToggle: toggle }}
+        />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />
@@ -243,8 +204,6 @@ export default function AssistantMessage({
 
         {done && (
           <div className="reveal">
-            <StepsSummary steps={steps} />
-
             {selectedId && (
               <dl className="detail">
                 <dt>{selectedCitation?.kind ?? selectedNode?.kind}</dt>
