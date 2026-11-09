@@ -1,0 +1,134 @@
+"""Write a read-only Cypher query for a question the fixed lookups can't answer.
+
+Structure: system rules with the graph schema (app/llm/graph_schema.py), then example
+questions with their queries as earlier chat turns, then the question with today's date.
+On a retry, the failed query and its error follow as one more exchange, so the LLM can fix it.
+
+The examples use generic values (Ada, cache) so the LLM learns the patterns, not facts
+about the real repository, and they avoid the questions we check the route with. They must
+pass the read-only check, and they run on the real graph in tests/test_cypher_writer.py.
+"""
+
+import logging
+from collections.abc import Sequence
+from datetime import date
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from app.llm.graph_schema import GRAPH_SCHEMA
+from retrieval.models import QueryResult
+
+log = logging.getLogger(__name__)
+
+
+class CypherQuery(BaseModel):
+    """One read-only Cypher query that answers the question."""
+
+    query: str = Field(description="A single read-only Cypher statement, or an empty string if the graph can't answer.")
+
+
+SYSTEM_PROMPT = f"""\
+You write one read-only Cypher query for Neo4j that answers a question about a software \
+repository's contributors and code. The graph is described below.
+
+Rules:
+- Write a single read-only statement: MATCH, OPTIONAL MATCH, WITH, WHERE, UNWIND, RETURN, \
+ORDER BY, LIMIT and CALL {{ ... }} subqueries. Never write CREATE, MERGE, SET, DELETE or \
+REMOVE, and never call procedures.
+- Use only the labels, relationships and properties listed below.
+- Return a small table that answers the question directly. Name every column with AS, \
+e.g. AS person or AS reviews, put the most relevant rows first, and return at most 25 rows.
+- Show people by name, components by name and pull requests by number and title.
+- Leave out bots unless the question is about them.
+- Apply any time limit in the question to the dates in the graph. For a time relative to \
+now, such as "last year", use datetime() - duration(...), not a written-out date.
+- When you are told which person or component the question means, match it by the ID \
+given (contributor_id or component_key), not by name.
+- If this graph can't answer the question, return an empty query instead of guessing.
+
+Graph:
+{GRAPH_SCHEMA}"""
+
+EXAMPLES: list[tuple[str, str]] = [
+    (
+        "Which components have no expert?",
+        "MATCH (c:Component)\n"
+        "WHERE NOT ()-[:EXPERT_IN]->(c)\n"
+        "RETURN c.name AS component\n"
+        "ORDER BY component",
+    ),
+    (
+        "Who approved the most pull requests in the last year?",
+        "MATCH (p:Contributor)-[r:REVIEWED]->(pr:PullRequest)\n"
+        "WHERE r.state = 'APPROVED' AND r.submitted_at >= datetime() - duration({years: 1})\n"
+        "  AND NOT (p)-[:OPENED]->(pr) AND NOT coalesce(p.is_bot, false)\n"
+        "RETURN coalesce(p.name, p.login) AS person, count(DISTINCT pr) AS approved_prs\n"
+        "ORDER BY approved_prs DESC\n"
+        "LIMIT 10",
+    ),
+    (
+        "Who else works on the components Sam works on?\n\n"
+        "(\"Sam\" in the question is Sam Lee: match them by contributor_id 'github:1001'.)",
+        "MATCH (sam:Contributor {contributor_id: 'github:1001'})-[:CONTRIBUTED_TO]->(c:Component)"
+        "<-[w:CONTRIBUTED_TO]-(p:Contributor)\n"
+        "WHERE p <> sam AND NOT coalesce(p.is_bot, false)\n"
+        "RETURN coalesce(p.name, p.login) AS person, count(DISTINCT c) AS shared_components,\n"
+        "       collect(DISTINCT c.name) AS components\n"
+        "ORDER BY shared_components DESC\n"
+        "LIMIT 10",
+    ),
+    (
+        "How many bug fixes did Ada make in the cache component each year?",
+        "MATCH (p:Contributor)-[:AUTHORED]->(c:Commit)-[:MODIFIES]->(:File)-[:BELONGS_TO]->(k:Component {name: 'cache'})\n"
+        "WHERE (toLower(p.name) CONTAINS 'ada' OR toLower(p.login) CONTAINS 'ada') AND c.llm_category = 'bugfix'\n"
+        "RETURN c.committed_at.year AS year, count(DISTINCT c) AS bug_fixes\n"
+        "ORDER BY year",
+    ),
+]
+
+
+def _example_messages() -> list[BaseMessage]:
+    messages: list[BaseMessage] = []
+    for question, query in EXAMPLES:
+        messages.append(HumanMessage(content=question))
+        messages.append(AIMessage(content=CypherQuery(query=query).model_dump_json()))
+    return messages
+
+
+def build_messages(question: str, *, today: date, repo: str | None = None, names: Sequence[str] = (),
+                   failed: QueryResult | None = None) -> list[BaseMessage]:
+    """The prompt: rules and schema, the examples, the question, and a failed attempt if there was one.
+
+    `names` says which people and components the question means, with their IDs in the graph.
+    """
+    about = [f"Today is {today.isoformat()}."]
+    if repo:
+        about.append(f"The question is about the repository {repo}.")
+    about.extend(names)
+    messages = [SystemMessage(content=SYSTEM_PROMPT), *_example_messages(),
+                HumanMessage(content=f"{question}\n\n(" + "\n".join(about) + ")")]
+    if failed is not None and failed.error is not None:
+        messages.append(AIMessage(content=CypherQuery(query=failed.query).model_dump_json()))
+        messages.append(HumanMessage(content=(
+            f"That query failed ({failed.error.kind}): {failed.error.message}\n"
+            "Write a corrected query for the same question."
+        )))
+    return messages
+
+
+def write_cypher(question: str, llm: BaseChatModel, *, today: date, repo: str | None = None,
+                 names: Sequence[str] = (), failed: QueryResult | None = None) -> str | None:
+    """The LLM's query for `question`, or None if it wrote none. Never raises.
+
+    `failed` is the previous attempt, to have the LLM fix it. An LLM failure or an empty
+    query returns None, so the caller can stop instead of running nothing.
+    """
+    messages = build_messages(question, today=today, repo=repo, names=names, failed=failed)
+    try:
+        result = llm.with_structured_output(CypherQuery).invoke(messages)
+    except Exception:  # noqa: BLE001 -- any LLM/parse failure means no query
+        log.warning("Writing a Cypher query failed for %r", question, exc_info=True)
+        return None
+    return result.query.strip() or None

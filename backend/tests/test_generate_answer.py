@@ -61,6 +61,15 @@ def test_nothing_to_cite_skips_the_llm():
         assert fake.received == []
 
 
+def test_a_query_that_found_nothing_is_still_answered_when_told_so():
+    empty = assemble_context(cypher=QueryResult(ok=True, query="MATCH (c:Component) WHERE false RETURN c.name AS component"))
+    fake = FakeChatModel(responses=["The query looked for components with no files; it found none."])
+    result = generate_answer("Which components have no files?", empty, fake, empty_is_answer=True)
+    assert result.text == "The query looked for components with no files; it found none."
+    assert "Query returned no rows." in fake.received[0][-1].content
+    assert result.citations == [] and not result.grounded
+
+
 def test_llm_failure_returns_apology_and_keeps_path(caplog):
     ctx = _context()
     with caplog.at_level(logging.WARNING):

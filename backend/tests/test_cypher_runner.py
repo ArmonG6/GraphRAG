@@ -190,27 +190,74 @@ def test_errors_become_structured_failures(error, kind):
     assert result.rows == []
 
 
-def test_missing_config_is_a_connection_failure(monkeypatch):
+LOGIN_VARS = ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD")
+
+
+@pytest.fixture
+def no_login(monkeypatch):
+    """No Neo4j settings and no cached driver, before and after the test."""
     from retrieval import cypher_runner
 
     cypher_runner.get_readonly_driver.cache_clear()
-    for var in ("NEO4J_URI", "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD"):
+    for var in LOGIN_VARS:
         monkeypatch.delenv(var, raising=False)
+    yield
+    cypher_runner.get_readonly_driver.cache_clear()
+
+
+@pytest.fixture
+def logins(no_login, monkeypatch):
+    """Records the login each new driver is given, instead of connecting."""
+    from retrieval import cypher_runner
+
+    used = []
+    monkeypatch.setattr(cypher_runner.GraphDatabase, "driver", lambda uri, auth, **kwargs: used.append(auth) or object())
+    monkeypatch.setenv("NEO4J_URI", "bolt://localhost:7687")
+    monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
+    monkeypatch.setenv("NEO4J_PASSWORD", "normal-password")
+    return used
+
+
+def test_missing_config_is_a_connection_failure(no_login):
     result = run_cypher("MATCH (n) RETURN n")
     assert result.error.kind == "connection"
     assert "NEO4J_URI" in result.error.message
 
 
+def test_the_normal_login_is_used_when_no_read_only_login_is_set(logins):
+    from retrieval.cypher_runner import get_readonly_driver
+
+    get_readonly_driver()
+    assert logins == [("neo4j", "normal-password")]
+
+
+def test_a_read_only_login_is_used_when_set(logins, monkeypatch):
+    from retrieval.cypher_runner import get_readonly_driver
+
+    monkeypatch.setenv("NEO4J_READONLY_USER", "ci_reader")
+    monkeypatch.setenv("NEO4J_READONLY_PASSWORD", "reader-password")
+    get_readonly_driver()
+    assert logins == [("ci_reader", "reader-password")]
+
+
+def test_half_a_read_only_login_is_an_error_not_the_normal_login(logins, monkeypatch):
+    monkeypatch.setenv("NEO4J_READONLY_USER", "ci_reader")
+    result = run_cypher("MATCH (n) RETURN n")
+    assert result.error.kind == "connection"
+    assert "NEO4J_READONLY_PASSWORD" in result.error.message
+    assert logins == []
+
+
 # --- Optional: real Neo4j ---------------------------------------------------------
 
-@pytest.mark.skipif(
-    not all(os.environ.get(v) for v in ("NEO4J_URI", "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD")),
-    reason="needs a running Neo4j and the read-only connection settings (NEO4J_URI, NEO4J_READONLY_USER, "
-           "NEO4J_READONLY_PASSWORD); on Community edition the normal login works, since the read "
-           "transaction is what blocks the write",
-)
-def test_real_server_blocks_write_that_slips_past_layer_1():
-    """Layer 2/3 check: bypass the string filter and confirm Neo4j itself refuses the write."""
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1",
+                    reason="needs a running Neo4j; set RUN_NEO4J_TESTS=1")
+def test_real_server_blocks_write_that_slips_past_layer_1(local_env):
+    """Layer 2 check: bypass the string filter and confirm Neo4j itself refuses the write.
+
+    Uses whatever login the runner picks: on Community edition that's the normal one,
+    which can write, so this shows the read transaction alone blocks it.
+    """
     from retrieval import cypher_runner
 
     cypher_runner.get_readonly_driver.cache_clear()
@@ -220,5 +267,6 @@ def test_real_server_blocks_write_that_slips_past_layer_1():
         result = run_cypher("CREATE (:ShouldNotExist) RETURN 1 AS x")
     finally:
         cypher_runner.check_read_only = original
+        cypher_runner.get_readonly_driver.cache_clear()
     assert not result.ok
     assert result.error.kind == "rejected"

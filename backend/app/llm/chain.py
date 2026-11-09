@@ -5,6 +5,10 @@ the graph along the route the classification picks, assemble the context, and
 generate a cited answer. Each step is a node that reads the shared
 PipelineState and fills in its own part of it.
 
+Routes: a topic is searched by meaning (retrieve_topical); a named person or component
+is looked up in the graph (retrieve_structural); a question that counts, ranks, compares
+or asks what-if gets a read-only Cypher query written by the LLM (retrieve_by_query).
+
 Run from the backend/ folder:
     python -m app.llm.chain                     # demo questions on the fake repo, scripted LLM
     python -m app.llm.chain --neo4j "<topic>"   # trace a topic search on the real Neo4j graph
@@ -17,6 +21,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable
+from datetime import date
 from typing import TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -26,11 +31,13 @@ from app.config import load_local_env
 from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.context_assembly import AssembledContext, assemble_context, llm_safe
 from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
+from app.llm.prompts.cypher_writer import write_cypher
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from retrieval import traversal, vector_search
 from retrieval.components import changes_with_everything
-from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit
+from retrieval.cypher_runner import run_cypher
+from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit, QueryResult
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +45,15 @@ UNSUPPORTED_ANSWER = (
     "I can only answer questions about this repository's contributors and code, such as "
     "who knows a part of the codebase or what someone has worked on."
 )
-NOT_YET_ANSWER = (
-    "I can't answer that kind of question yet. Try asking about a specific person or component, "
-    "for example: Who is the expert on the cache component?"
+QUERY_FAILED_ANSWER = (
+    "I couldn't look that up in the repository data. Try rephrasing the question, or ask about "
+    "a specific person, component or topic, for example: Who is the expert on the cache component?"
 )
+
+# An LLM-written query that fails gets one more try, with the error shown to the LLM.
+QUERY_ATTEMPTS = 2
+# Failures the LLM can't fix by rewriting the query: don't spend a second attempt on them.
+NOT_RETRIED = ("connection", "internal")
 
 # Topical questions: look up experts for this many of the components the search hits touched most.
 TOPICAL_EXPERT_COMPONENTS = 2
@@ -63,6 +75,7 @@ class PipelineState(TypedDict, total=False):
     contributors: list[ContributorRow]      # set by retrieval
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
+    cypher: QueryResult                     # set by retrieval (questions that need their own query)
     notes: list[str]                        # caveats for the LLM, e.g. a time limit that could not be applied
     context: AssembledContext               # set by assemble
     answer: AnswerResult                    # set by generate, or directly for questions we cannot answer
@@ -146,6 +159,66 @@ def retrieve_topical(plan: QueryPlan) -> PipelineState:
     return update
 
 
+def names_in_graph(plan: QueryPlan) -> list[str]:
+    """Who and what the question names, with their IDs in the graph, for the query writer.
+
+    People are found the way person lookups find them (name, login or a git author name:
+    "Preslav" is Pres Mihaylov), which a query matching on names alone would miss.
+    """
+    found: list[str] = []
+    if plan.person:
+        profile = traversal.get_contributor_activity(plan.person)
+        if profile is None:
+            found.append(f'No one in the graph matches "{plan.person}".')
+        else:
+            person = profile.contributor
+            found.append(f'"{plan.person}" in the question is {person.display_name}: '
+                         f"match them by contributor_id '{person.contributor_id}'.")
+            if profile.other_matches:
+                others = ", ".join(f"{o.display_name} ('{o.contributor_id}')" for o in profile.other_matches)
+                found.append(f'"{plan.person}" also fits {others}, less closely.')
+    if plan.component:
+        key = traversal.resolve_component_key(plan.component, plan.repo)
+        found.append(f'"{plan.component}" in the question is the component with component_key \'{key}\'.' if key
+                     else f'No component is called "{plan.component}".')
+    return found
+
+
+def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> PipelineState:
+    """Have the LLM write a read-only Cypher query and run it, with one retry on failure.
+
+    Returns {"cypher": result} with the last result, failed or not, or {} when the LLM wrote
+    no query. run_cypher rejects anything that writes and caps the rows and the time.
+    """
+    today = date.today()
+    names = names_in_graph(plan)
+    # The answer step reads the query too, so it gets the same facts the writer had.
+    notes = [f"Today is {today.isoformat()}.", *names]
+    failed: QueryResult | None = None
+    for attempt in range(1, QUERY_ATTEMPTS + 1):
+        start = time.perf_counter()
+        query = write_cypher(question, llm, today=today, repo=plan.repo, names=names, failed=failed)
+        took = time.perf_counter() - start
+        if query is None:
+            log.info("   the LLM wrote no query (%.1fs)", took)
+            break
+        log.info("   query (LLM, %.1fs):\n%s", took, "\n".join(f"     {line}" for line in query.splitlines()))
+        start = time.perf_counter()
+        result = run_cypher(query)
+        took = time.perf_counter() - start
+        if result.ok:
+            log.info("   found %s (%.1fs)%s", _plural(len(result.rows), "row"), took,
+                     ", more were cut" if result.truncated else "")
+            return {"cypher": result, "notes": notes}
+        log.info("   failed (%s, %.1fs): %s", result.error.kind, took, _first_line(result.error.message))
+        failed = result
+        if result.error.kind in NOT_RETRIED:
+            break
+        if attempt < QUERY_ATTEMPTS:
+            log.info("   asking the LLM to fix it")
+    return {"cypher": failed} if failed else {}
+
+
 # --- Step log -------------------------------------------------------------------------
 # One INFO line per step, so the API's terminal shows what happens behind each answer
 # (app/api.py turns it on). DEBUG adds the full text the LLM reads and writes.
@@ -160,7 +233,7 @@ def describe_plan(plan: QueryPlan) -> str:
         return "not a question about this repository's contributors or code"
     fields = [("topic", plan.topic_text), ("person", plan.person), ("component", plan.component),
               ("repo", plan.repo), ("time", plan.time_range)]
-    kind = "topic question" if plan.type == "topical" else "graph question"
+    kind = {"topical": "topic question", "query": "question that needs its own query"}.get(plan.type, "graph question")
     return ", ".join([kind, *(f'{label} "{value}"' for label, value in fields if value)])
 
 
@@ -200,11 +273,18 @@ def route_after_classify(state: PipelineState) -> str:
     plan = state["plan"]
     if plan.type == "topical":
         return "retrieve_topical"
+    if plan.type == "query":
+        return "retrieve_by_query"
     if plan.type == "structural":
-        # Questions that name neither a person nor a component need the LLM to write
-        # its own Cypher, which is not built yet.
-        return "retrieve_structural" if (plan.person or plan.component) else "not_yet"
+        # A lookup needs a person or component to start from; without one, write a query.
+        return "retrieve_structural" if (plan.person or plan.component) else "retrieve_by_query"
     return "unsupported"
+
+
+def route_after_query(state: PipelineState) -> str:
+    """Answer from the query's rows, or stop when no query ran successfully."""
+    result = state.get("cypher")
+    return "assemble" if result is not None and result.ok else "query_failed"
 
 
 def build_pipeline(llm: BaseChatModel):
@@ -232,6 +312,10 @@ def build_pipeline(llm: BaseChatModel):
         _log_found(update, time.perf_counter() - start)
         return update
 
+    def query(state: PipelineState) -> PipelineState:
+        log.info("2. Write a graph query for the question")
+        return retrieve_by_query(state["question"], state["plan"], llm)
+
     def assemble(state: PipelineState) -> PipelineState:
         plan = state["plan"]
         context = assemble_context(
@@ -241,6 +325,7 @@ def build_pipeline(llm: BaseChatModel):
             contributors=state.get("contributors", []),
             pr_hits=state.get("pr_hits", []),
             commit_hits=state.get("commit_hits", []),
+            cypher=state.get("cypher"),
             notes=state.get("notes", []),
         )
         omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
@@ -253,13 +338,18 @@ def build_pipeline(llm: BaseChatModel):
 
     def generate(state: PipelineState) -> PipelineState:
         context = state["context"]
+        # A written query that ran and found nothing has still answered the question.
+        query = state.get("cypher")
+        empty_is_answer = query is not None and query.ok
         start = time.perf_counter()
-        answer = generate_answer(state["question"], context, llm)
+        answer = generate_answer(state["question"], context, llm, empty_is_answer=empty_is_answer)
         took = time.perf_counter() - start
-        if not context.citations:
+        if not context.citations and not empty_is_answer:
             log.info("4. Answer: nothing found to cite, so the LLM isn't asked")
         elif answer.text == FAILED_ANSWER:
             log.info("4. Answer failed after %.1fs (see the warning above)", took)
+        elif not context.citations:
+            log.info("4. Answer (LLM, %.1fs): the query found no rows, so the answer says what it looked for", took)
         else:
             flagged = (f"{_plural(len(answer.invalid_tags), 'made-up tag')} flagged: {', '.join(answer.invalid_tags)}"
                        if answer.invalid_tags else "none made up")
@@ -272,28 +362,30 @@ def build_pipeline(llm: BaseChatModel):
         log.info("2. Stop: the app only answers questions about this repository, so it sends its standard reply")
         return {"answer": AnswerResult(text=UNSUPPORTED_ANSWER)}
 
-    def not_yet(state: PipelineState) -> PipelineState:
-        log.info("2. Stop: this needs the LLM to write its own graph query, which isn't built yet")
-        return {"answer": AnswerResult(text=NOT_YET_ANSWER)}
+    def query_failed(state: PipelineState) -> PipelineState:
+        log.info("3. Stop: no query ran successfully, so it sends its standard reply")
+        return {"answer": AnswerResult(text=QUERY_FAILED_ANSWER)}
 
     graph = StateGraph(PipelineState)
     graph.add_node("classify", classify)
     graph.add_node("retrieve_topical", search)
     graph.add_node("retrieve_structural", look_up)
+    graph.add_node("retrieve_by_query", query)
     graph.add_node("assemble", assemble)
     graph.add_node("generate", generate)
     graph.add_node("unsupported", refuse)
-    graph.add_node("not_yet", not_yet)
+    graph.add_node("query_failed", query_failed)
 
     graph.add_edge(START, "classify")
     graph.add_conditional_edges("classify", route_after_classify,
-                                ["retrieve_topical", "retrieve_structural", "not_yet", "unsupported"])
+                                ["retrieve_topical", "retrieve_structural", "retrieve_by_query", "unsupported"])
     graph.add_edge("retrieve_topical", "assemble")
     graph.add_edge("retrieve_structural", "assemble")
+    graph.add_conditional_edges("retrieve_by_query", route_after_query, ["assemble", "query_failed"])
     graph.add_edge("assemble", "generate")
     graph.add_edge("generate", END)
     graph.add_edge("unsupported", END)
-    graph.add_edge("not_yet", END)
+    graph.add_edge("query_failed", END)
     return graph.compile()
 
 
@@ -317,7 +409,8 @@ def answer_question(question: str, llm: BaseChatModel | None = None) -> Pipeline
 
 # --- Demo -----------------------------------------------------------------------------
 # The fake LLM cannot understand questions, so each example scripts both LLM replies:
-# what the classifier returns, and what the answer step writes.
+# what the classifier returns, and what the answer step writes. Questions that need their
+# own query aren't here: their Cypher runs on Neo4j, which the demo doesn't use.
 
 DEMO_EXAMPLES: list[tuple[str, str, str | None]] = [
     (
@@ -333,11 +426,6 @@ DEMO_EXAMPLES: list[tuple[str, str, str | None]] = [
         "Ada Park [Contributor1] works mostly on the cache component [Component1] and a little on "
         "the api component [Component2]. These results cover all history, because the time limit "
         "could not be applied.",
-    ),
-    (
-        "Which components does only one person understand?",
-        '{"type": "structural"}',
-        None,
     ),
     (
         "Who is the worst developer on the team?",

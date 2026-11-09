@@ -20,7 +20,7 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from app.llm.chain import PipelineState, build_pipeline, route_after_classify
+from app.llm.chain import PipelineState, build_pipeline, route_after_classify, route_after_query
 from app.llm.llm_provider import get_chat_model
 
 log = logging.getLogger(__name__)
@@ -31,10 +31,11 @@ FIRST_STEP = "Understanding your question"
 NEXT_LABEL = {
     "retrieve_topical": "Searching commits and pull requests",
     "retrieve_structural": "Looking up the contribution graph",
+    "retrieve_by_query": "Writing and running a query on the contribution graph",
     "assemble": "Gathering the evidence",
     "generate": "Writing the answer",
     "unsupported": "Preparing a reply",
-    "not_yet": "Preparing a reply",
+    "query_failed": "Preparing a reply",
 }
 
 
@@ -84,6 +85,12 @@ def describe_step(node: str, update: PipelineState, state: PipelineState) -> tup
         return "Searched commits and pull requests by meaning", _describe_found(update)
     if node == "retrieve_structural":
         return "Looked up the contribution graph", _describe_found(update)
+    if node == "retrieve_by_query":
+        result = update.get("cypher")
+        if result is None or not result.ok:
+            return "Queried the contribution graph", "the query couldn't be run"
+        found = f"found {_count(len(result.rows), 'row')}" if result.rows else "found no rows"
+        return "Queried the contribution graph", found
     if node == "assemble":
         context = update["context"]
         detail = f"{_count(len(context.citations), 'fact')}, each with a source"
@@ -93,9 +100,12 @@ def describe_step(node: str, update: PipelineState, state: PipelineState) -> tup
     if node == "generate":
         answer = update["answer"]
         if not state["context"].citations:
+            query = state.get("cypher")
+            if query is not None and query.ok:  # a query that found nothing has still answered
+                return "Wrote the answer", "explains what the query looked for"
             return "Prepared the answer", "nothing was found to cite"
         return "Wrote the answer", f"cites {_count(len(answer.citations), 'source')}"
-    if node in ("unsupported", "not_yet"):
+    if node in ("unsupported", "query_failed"):
         return "Prepared a reply", ""
     return node, ""
 
@@ -106,6 +116,8 @@ def next_step(node: str, state: PipelineState) -> str | None:
         return NEXT_LABEL[route_after_classify(state)]
     if node in ("retrieve_topical", "retrieve_structural"):
         return NEXT_LABEL["assemble"]
+    if node == "retrieve_by_query":
+        return NEXT_LABEL[route_after_query(state)]
     if node == "assemble":
         return NEXT_LABEL["generate"]
     return None

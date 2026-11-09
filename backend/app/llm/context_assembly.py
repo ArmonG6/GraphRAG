@@ -256,7 +256,9 @@ def render_commits_header(topic: str | None) -> str:
 
 
 def render_query_header(result: QueryResult) -> str:
-    return "## Query results" + (" (more rows existed and were cut)" if result.truncated else "")
+    """The heading, then the query itself: rows mean little without knowing what was asked for."""
+    heading = "## Query results" + (" (more rows existed and were cut)" if result.truncated else "")
+    return f"{heading}\nFrom this query, written for the question:\n```cypher\n{llm_safe(result.query).strip()}\n```"
 
 
 # Items

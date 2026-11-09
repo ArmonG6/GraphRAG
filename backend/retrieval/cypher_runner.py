@@ -13,9 +13,11 @@ Defense in layers -- no single layer is trusted on its own:
   2. Read transaction: the query runs inside `session.execute_read` with
      READ access mode. The Neo4j server rejects writes in a read transaction
      (Neo.ClientError.Statement.AccessMode). Works on Community Edition.
-  3. Read-only user: the driver logs in as a user that only has the `reader`
-     role. Requires Enterprise Edition or Aura -- Community has no roles, so on
-     Community layers 1 and 2 are what protect us. Setup (run as admin):
+  3. Read-only user (optional): with NEO4J_READONLY_USER / NEO4J_READONLY_PASSWORD
+     set, the driver logs in as a user that only has the `reader` role. Requires
+     Enterprise Edition or Aura. Community has no roles (every user can write), so
+     there the runner uses the normal login and layers 1 and 2 protect the data.
+     Setup on Enterprise or Aura (run as admin):
 
          CREATE USER ci_reader SET PASSWORD 'change-me' CHANGE NOT REQUIRED;
          GRANT ROLE reader TO ci_reader;
@@ -146,17 +148,22 @@ def enforce_limit(query: str, max_rows: int) -> str:
 
 @lru_cache(maxsize=1)
 def get_readonly_driver() -> Driver:
-    """Shared driver logged in as the read-only Neo4j user (from environment).
+    """Shared driver for running LLM-written queries (from environment).
 
-    Env vars: NEO4J_URI, NEO4J_READONLY_USER, NEO4J_READONLY_PASSWORD.
-    Never point this at the admin/ingestion user.
+    Logs in as the read-only user when NEO4J_READONLY_USER / NEO4J_READONLY_PASSWORD
+    are set (layer 3), otherwise with the normal login, NEO4J_USERNAME / NEO4J_PASSWORD.
+    Half a read-only login is an error, never a quiet fall back to the normal one.
     """
-    missing = [v for v in ("NEO4J_URI", "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD") if not os.environ.get(v)]
+    if os.environ.get("NEO4J_READONLY_USER") or os.environ.get("NEO4J_READONLY_PASSWORD"):
+        user_var, password_var = "NEO4J_READONLY_USER", "NEO4J_READONLY_PASSWORD"
+    else:
+        user_var, password_var = "NEO4J_USERNAME", "NEO4J_PASSWORD"
+    missing = [v for v in ("NEO4J_URI", user_var, password_var) if not os.environ.get(v)]
     if missing:
-        raise Neo4jNotConfigured(f"Neo4j read-only connection not configured; missing env vars: {', '.join(missing)}")
+        raise Neo4jNotConfigured(f"Neo4j connection for queries not configured; missing env vars: {', '.join(missing)}")
     return GraphDatabase.driver(
         os.environ["NEO4J_URI"],
-        auth=(os.environ["NEO4J_READONLY_USER"], os.environ["NEO4J_READONLY_PASSWORD"]),
+        auth=(os.environ[user_var], os.environ[password_var]),
         # execute_read retries transient errors; keep that short so a chat request can't hang.
         max_transaction_retry_time=5.0,
     )
