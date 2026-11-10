@@ -1,9 +1,13 @@
 """The question-answering pipeline, built with LangGraph.
 
-A fixed sequence of steps (not an agent): classify the question, retrieve from
-the graph along the route the classification picks, assemble the context, and
-generate a cited answer. Each step is a node that reads the shared
-PipelineState and fills in its own part of it.
+A fixed sequence of steps (not an agent): understand a follow-up from the chat so far,
+classify the question, retrieve from the graph along the route the classification picks,
+assemble the context, and generate a cited answer. Each step is a node that reads the
+shared PipelineState and fills in its own part of it.
+
+A follow-up ("What else have they worked on?") is first rewritten to stand on its own
+("What else has Ada Park worked on besides the cache component?"), and every later step
+works on that question, as it would on a first question.
 
 Routes: a topic is searched by meaning (retrieve_topical); a named person or component
 is looked up in the graph (retrieve_structural); a question that counts, ranks, compares
@@ -20,7 +24,7 @@ import os
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import TypedDict
 
@@ -32,6 +36,7 @@ from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.context_assembly import AssembledContext, assemble_context, llm_safe
 from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
 from app.llm.prompts.cypher_writer import write_cypher
+from app.llm.prompts.followup_rewriter import Turn, rewrite_followup
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from retrieval import traversal, vector_search
@@ -65,10 +70,12 @@ HITS_LOGGED = 5
 class PipelineState(TypedDict, total=False):
     """Everything the pipeline knows about one question, filled in step by step.
 
-    Only `question` is set at the start; every other key is added by a node.
+    Only `question` and `history` are set at the start; every other key is added by a node.
     """
 
-    question: str                           # input
+    question: str                           # input; a follow-up is replaced by its standalone version
+    history: list[Turn]                     # input: the chat before this question, oldest first
+    asked: str                              # set by understand, only when it rewrote the question as typed
     plan: QueryPlan                         # set by classify
     profile: ContributorProfile | None      # set by retrieval (person questions)
     experts: list[ExpertRow]                # set by retrieval
@@ -288,7 +295,21 @@ def route_after_query(state: PipelineState) -> str:
 
 
 def build_pipeline(llm: BaseChatModel):
-    """Build the compiled LangGraph pipeline. `llm` is used for both classify and generate."""
+    """Build the compiled LangGraph pipeline. `llm` is used for every LLM step."""
+
+    def understand(state: PipelineState) -> PipelineState:
+        history = state.get("history") or []
+        if not history:
+            return {}  # the first question of a chat: nothing to look back on
+        asked = state["question"]
+        start = time.perf_counter()
+        question = rewrite_followup(asked, history, llm)
+        took = time.perf_counter() - start
+        if question == asked.strip():
+            log.info("0. Follow-up check (LLM, %.1fs): the question stands on its own", took)
+            return {}
+        log.info('0. Follow-up understood as (LLM, %.1fs): "%s"', took, question)
+        return {"question": question, "asked": asked}
 
     def classify(state: PipelineState) -> PipelineState:
         start = time.perf_counter()
@@ -367,6 +388,7 @@ def build_pipeline(llm: BaseChatModel):
         return {"answer": AnswerResult(text=QUERY_FAILED_ANSWER)}
 
     graph = StateGraph(PipelineState)
+    graph.add_node("understand", understand)
     graph.add_node("classify", classify)
     graph.add_node("retrieve_topical", search)
     graph.add_node("retrieve_structural", look_up)
@@ -376,7 +398,8 @@ def build_pipeline(llm: BaseChatModel):
     graph.add_node("unsupported", refuse)
     graph.add_node("query_failed", query_failed)
 
-    graph.add_edge(START, "classify")
+    graph.add_edge(START, "understand")
+    graph.add_edge("understand", "classify")
     graph.add_conditional_edges("classify", route_after_classify,
                                 ["retrieve_topical", "retrieve_structural", "retrieve_by_query", "unsupported"])
     graph.add_edge("retrieve_topical", "assemble")
@@ -391,18 +414,23 @@ def build_pipeline(llm: BaseChatModel):
 
 # --- Entry point ----------------------------------------------------------------------
 
-def answer_question(question: str, llm: BaseChatModel | None = None) -> PipelineState:
+def answer_question(question: str, llm: BaseChatModel | None = None, *,
+                    history: Sequence[Turn] = ()) -> PipelineState:
     """Answer one question end to end. Returns the final pipeline state.
 
+    `history` is the chat before this question, oldest first; with it, a follow-up is
+    rewritten to stand on its own, and `state["asked"]` keeps the question as typed.
     The answer is in `state["answer"]`; the plan, retrieval results and context
     are there too, so the API can pick what to send to the frontend. Without
     `llm`, the model from get_chat_model() is used (the fake one until we have
     an API key, which with no scripted answers ends every question as unsupported).
     """
     llm = llm or get_chat_model()
-    log.info('=== Question: "%s" (model: %s)', question, getattr(llm, "model_name", None) or type(llm).__name__)
+    after = f", after {_plural(len(history), 'earlier message')}" if history else ""
+    log.info('=== Question: "%s" (model: %s%s)', question,
+             getattr(llm, "model_name", None) or type(llm).__name__, after)
     start = time.perf_counter()
-    state = build_pipeline(llm).invoke({"question": question})
+    state = build_pipeline(llm).invoke({"question": question, "history": list(history)})
     log.info("=== Done in %.1fs", time.perf_counter() - start)
     return state
 

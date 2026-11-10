@@ -1487,6 +1487,14 @@ body.resizing {
   white-space: pre-wrap;
 }
 
+/* How a follow-up was read, above its answer. */
+.understood {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

@@ -28,7 +28,8 @@ def test_refused_question_has_no_citations(monkeypatch):
     _use_llm(monkeypatch, '{"type": "unsupported"}')
     res = client.post("/chat", json={"question": "Who is the worst developer?", "history": []})
     assert res.status_code == 200
-    assert res.json() == {"answer": UNSUPPORTED_ANSWER, "citations": {}, "nodes": [], "edges": [], "omitted": {}}
+    assert res.json() == {"answer": UNSUPPORTED_ANSWER, "citations": {}, "nodes": [], "edges": [], "omitted": {},
+                          "understood_as": None}
 
 
 def test_empty_question_is_rejected():
@@ -36,7 +37,7 @@ def test_empty_question_is_rejected():
 
 
 def test_pipeline_crash_is_a_502_without_internals(monkeypatch):
-    def crash(question, llm):
+    def crash(question, llm, **kwargs):
         raise RuntimeError("neo4j password is hunter2")
 
     monkeypatch.setattr(api, "answer_question", crash)

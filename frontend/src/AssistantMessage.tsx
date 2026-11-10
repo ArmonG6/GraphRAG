@@ -139,14 +139,26 @@ function useReveal(total: number, start: number): number {
  * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
  * carries on from there.
  */
+/** How a follow-up was read: shown above its answer, from the moment the answer starts streaming. */
+function UnderstoodAs({ question }: { question: string | null | undefined }) {
+  if (!question) return null;
+  return (
+    <p className="understood" title="This follow-up was rewritten from the chat so far, then answered as this question.">
+      Understood as: “{question}”
+    </p>
+  );
+}
+
 export function LiveAnswer({
   text,
   citations,
+  understoodAs,
   onShown,
   onGrow,
 }: {
   text: string;
   citations: Record<string, Citation>;
+  understoodAs: string | null;
   onShown: (tokens: number) => void;
   onGrow: () => void;
 }) {
@@ -164,6 +176,7 @@ export function LiveAnswer({
   return (
     <div className="message assistant">
       <div className="bubble" aria-busy="true">
+        <UnderstoodAs question={understoodAs} />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh />
@@ -220,6 +233,7 @@ export default function AssistantMessage({
   return (
     <div className="message assistant">
       <div className="bubble">
+        <UnderstoodAs question={response.understood_as} />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />

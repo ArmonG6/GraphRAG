@@ -34,8 +34,14 @@ const TOAST_MS = 6000;
 const INGESTION_TICK_MS = 250;
 
 // What the backend has done so far for a question, and what it is doing now (null: nothing left),
-// then the answer's text as the model writes it, with the tags it may cite.
-type Progress = { steps: ProgressStep[]; next: string | null; text: string; citations: Record<string, Citation> };
+// then the answer's text as the model writes it, with the tags it may cite, and how a follow-up was read.
+type Progress = {
+  steps: ProgressStep[];
+  next: string | null;
+  text: string;
+  citations: Record<string, Citation>;
+  understoodAs: string | null;
+};
 
 // Scrolling back down to within this many pixels of the bottom follows new text again.
 const STICK_PX = 40;
@@ -197,7 +203,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     addMessage(id, { id: newId(), role: "user", text: question });
     setInput("");
     setPending((prev) => new Set(prev).add(id));
-    const live: Progress = { steps: [], next: "Understanding your question", text: "", citations: {} };
+    const live: Progress = { steps: [], next: "Understanding your question", text: "", citations: {}, understoodAs: null };
     const showProgress = () => setProgress((prev) => new Map(prev).set(id, { ...live, steps: [...live.steps] }));
     showProgress();
     try {
@@ -210,7 +216,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
           live.next = event.next;
         } else if (event.type === "citations") {
           live.citations = event.citations;
-        } else {
+        } else if (event.type === "understood") {
+          live.understoodAs = event.question;
+        } else if (event.type === "token") {
           live.text += event.text;
         }
         showProgress();
@@ -441,6 +449,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
                 key={active?.id}
                 text={activeProgress.text}
                 citations={activeProgress.citations}
+                understoodAs={activeProgress.understoodAs}
                 onShown={rememberShown}
                 onGrow={followBottom}
               />
