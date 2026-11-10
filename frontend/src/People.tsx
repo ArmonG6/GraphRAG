@@ -19,7 +19,7 @@ function CitedText({ text, chips }: { text: string; chips: ChipContext }) {
             key={i}
             citation={part.citation}
             active={chips.selectedId === part.citation.ref_id}
-            onClick={() => chips.onToggle(part.citation.ref_id)}
+            onClick={chips.onToggle && (() => chips.onToggle?.(part.citation.ref_id))}
           />
         ),
       )}
@@ -53,7 +53,7 @@ export default function WhyThesePeople({ people, chips }: { people: PersonReason
                   <CitationChip
                     citation={citation}
                     active={chips.selectedId === citation.ref_id}
-                    onClick={() => chips.onToggle(citation.ref_id)}
+                    onClick={chips.onToggle && (() => chips.onToggle?.(citation.ref_id))}
                     named
                   />
                 ) : (

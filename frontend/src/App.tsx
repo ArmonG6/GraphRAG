@@ -13,7 +13,7 @@ import {
   suggestionsFor,
   type RepoStatus,
 } from "./api/repos";
-import type { ChatTurn, Citation, ProgressStep } from "./api/types";
+import type { ChatTurn, Citation, ProgressStep, ToolCall } from "./api/types";
 import type { Session } from "./api/session";
 import Account from "./Account";
 import AddRepoDialog from "./AddRepoDialog";
@@ -35,12 +35,15 @@ const INGESTION_TICK_MS = 250;
 
 // What the backend has done so far for a question, and what it is doing now (null: nothing left),
 // then the answer's text as the model writes it, with the tags it may cite, and how a follow-up was read.
+// lookups and routeReason: what the steps looked up and why, shown under the steps while the answer streams in.
 type Progress = {
   steps: ProgressStep[];
   next: string | null;
   text: string;
   citations: Record<string, Citation>;
   understoodAs: string | null;
+  lookups: ToolCall[];
+  routeReason: string | null;
 };
 
 // Scrolling back down to within this many pixels of the bottom follows new text again.
@@ -79,6 +82,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // How much of the newest answer was already shown while it streamed in (in words and spaces).
   const [freshStart, setFreshStart] = useState(0);
   const liveShown = useRef(new Map<string, number>());
+  // Whether "How this answer was found" was open as the answer finished streaming, so it stays open.
+  const [freshStepsOpen, setFreshStepsOpen] = useState(false);
+  const liveStepsOpen = useRef(new Map<string, boolean>());
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
   const [toast, setToast] = useState<Toast | null>(null);
   const [repos, setRepos] = useState(loadRepos);
@@ -154,6 +160,12 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     },
     [activeId],
   );
+  const rememberStepsOpen = useCallback(
+    (open: boolean) => {
+      if (activeId) liveStepsOpen.current.set(activeId, open);
+    },
+    [activeId],
+  );
 
   function onMessagesScroll(e: UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
@@ -203,8 +215,17 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     addMessage(id, { id: newId(), role: "user", text: question });
     setInput("");
     setPending((prev) => new Set(prev).add(id));
-    const live: Progress = { steps: [], next: "Understanding your question", text: "", citations: {}, understoodAs: null };
-    const showProgress = () => setProgress((prev) => new Map(prev).set(id, { ...live, steps: [...live.steps] }));
+    const live: Progress = {
+      steps: [],
+      next: "Understanding your question",
+      text: "",
+      citations: {},
+      understoodAs: null,
+      lookups: [],
+      routeReason: null,
+    };
+    const showProgress = () =>
+      setProgress((prev) => new Map(prev).set(id, { ...live, steps: [...live.steps], lookups: [...live.lookups] }));
     showProgress();
     try {
       const response = await askQuestion({ question, history, repo }, undefined, (event) => {
@@ -212,6 +233,8 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
           const { step, label, detail, seconds } = event;
           live.steps.push({ step, label, detail, seconds });
           live.next = event.next;
+          live.lookups.push(...(event.lookups ?? []));
+          if (event.reason) live.routeReason = event.reason;
         } else if (event.type === "start") {
           live.next = event.next;
         } else if (event.type === "citations") {
@@ -228,6 +251,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       // The answer carries on typing from where the streamed draft got to (from the start
       // when nothing streamed: a backend without streaming, or a standard reply).
       setFreshStart(live.text ? (liveShown.current.get(id) ?? 0) : 0);
+      setFreshStepsOpen(live.text ? (liveStepsOpen.current.get(id) ?? false) : false);
       setFreshId(message.id);
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
@@ -244,6 +268,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
         return next;
       });
       liveShown.current.delete(id);
+      liveStepsOpen.current.delete(id);
     }
   }
 
@@ -439,6 +464,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
                   steps={m.steps ?? []}
                   animate={m.id === freshId}
                   startAt={m.id === freshId ? freshStart : 0}
+                  stepsOpen={m.id === freshId && freshStepsOpen}
                   onGrow={followBottom}
                 />
               ),
@@ -450,6 +476,10 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
                 text={activeProgress.text}
                 citations={activeProgress.citations}
                 understoodAs={activeProgress.understoodAs}
+                steps={activeProgress.steps}
+                lookups={activeProgress.lookups}
+                routeReason={activeProgress.routeReason}
+                onStepsOpen={rememberStepsOpen}
                 onShown={rememberShown}
                 onGrow={followBottom}
               />

@@ -21,8 +21,9 @@ const TOOL_LABELS: Record<string, string> = {
 export interface ChipContext {
   citations: Record<string, Citation>;
   selectedId: string | null;
-  /** Selects (or unselects) a fact by its ref_id, as clicking a chip in the answer does. */
-  onToggle: (refId: string) => void;
+  /** Selects (or unselects) a fact by its ref_id, as clicking a chip in the answer does.
+   *  Missing while the answer streams in: there's no graph to select in yet. */
+  onToggle?: (refId: string) => void;
 }
 
 export function formatMs(ms: number): string {
@@ -113,7 +114,7 @@ function Lookup({ call, chips }: { call: ToolCall; chips: ChipContext }) {
                 key={id}
                 citation={citation}
                 active={chips.selectedId === citation.ref_id}
-                onClick={() => chips.onToggle(citation.ref_id)}
+                onClick={chips.onToggle && (() => chips.onToggle?.(citation.ref_id))}
                 named
               />
             );
@@ -172,7 +173,7 @@ export function EvidenceCheck({ evidence, chips }: { evidence: Evidence; chips: 
             key={label}
             citation={citation}
             active={chips.selectedId === citation.ref_id}
-            onClick={() => chips.onToggle(citation.ref_id)}
+            onClick={chips.onToggle && (() => chips.onToggle?.(citation.ref_id))}
             named
           />
         ) : (

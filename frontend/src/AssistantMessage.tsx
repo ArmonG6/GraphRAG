@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { splitAnswer } from "./api/citations";
-import type { ChatResponse, Citation, ProgressStep } from "./api/types";
+import type { ChatResponse, Citation, ProgressStep, ToolCall } from "./api/types";
 import CitationChip from "./Chip";
 import Graph from "./Graph";
 import type { ChipContext } from "./Lookups";
@@ -91,11 +91,6 @@ function useReveal(total: number, start: number): number {
   return Math.min(shown, total);
 }
 
-/**
- * The answer as the model writes it, before the checked answer replaces it. Words arrive in
- * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
- * carries on from there.
- */
 /** How a follow-up was read: shown above its answer, from the moment the answer starts streaming. */
 function UnderstoodAs({ question }: { question: string | null | undefined }) {
   if (!question) return null;
@@ -106,16 +101,30 @@ function UnderstoodAs({ question }: { question: string | null | undefined }) {
   );
 }
 
+/**
+ * The answer as the model writes it, before the checked answer replaces it. Words arrive in
+ * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
+ * carries on from there. The steps so far stay above it, with their lookups; `onStepsOpen`
+ * reports whether they were opened, so the final answer keeps them open.
+ */
 export function LiveAnswer({
   text,
   citations,
   understoodAs,
+  steps,
+  lookups,
+  routeReason,
+  onStepsOpen,
   onShown,
   onGrow,
 }: {
   text: string;
   citations: Record<string, Citation>;
   understoodAs: string | null;
+  steps: ProgressStep[];
+  lookups: ToolCall[];
+  routeReason: string | null;
+  onStepsOpen: (open: boolean) => void;
   onShown: (tokens: number) => void;
   onGrow: () => void;
 }) {
@@ -124,6 +133,15 @@ export function LiveAnswer({
     [text, citations],
   );
   const shown = useReveal(tokens.length, 0);
+  // The facts cited so far, as the finished answer lists only the facts it cites: the lookups'
+  // chips then grow with the text instead of showing every fact the answer may cite.
+  const cited = useMemo(
+    () =>
+      Object.fromEntries(
+        tokens.slice(0, shown).flatMap((t) => (t.type === "citation" ? [[t.citation.label, t.citation]] : [])),
+      ),
+    [tokens, shown],
+  );
 
   useEffect(() => {
     onShown(shown);
@@ -134,6 +152,13 @@ export function LiveAnswer({
     <div className="message assistant">
       <div className="bubble" aria-busy="true">
         <UnderstoodAs question={understoodAs} />
+        {/* No graph yet, so its chips can't be clicked until the answer is done. */}
+        <StepsSummary
+          steps={steps}
+          live={{ lookups, routeReason }}
+          chips={{ citations: cited, selectedId: null }}
+          onOpenChange={onStepsOpen}
+        />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh />
@@ -147,11 +172,13 @@ export function LiveAnswer({
 
 // animate: type the answer out. Only a new answer does; one reopened from the history shows at once.
 // startAt: words already shown while it streamed in, so the typing carries on from there.
+// stepsOpen: "How this answer was found" was opened while it streamed in, so it starts open.
 export default function AssistantMessage({
   response,
   steps,
   animate,
   startAt = 0,
+  stepsOpen = false,
   onGrow,
 }: {
   response: ChatResponse;
@@ -159,6 +186,7 @@ export default function AssistantMessage({
   steps: ProgressStep[];
   animate: boolean;
   startAt?: number;
+  stepsOpen?: boolean;
   onGrow: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -194,7 +222,7 @@ export default function AssistantMessage({
       <div className="bubble">
         <UnderstoodAs question={response.understood_as} />
         {/* Shown from the start, so the steps stay in view while the answer types out. */}
-        <StepsSummary steps={steps} evidence={response.evidence} chips={chips} />
+        <StepsSummary steps={steps} evidence={response.evidence} chips={chips} defaultOpen={stepsOpen} />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />

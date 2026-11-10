@@ -181,3 +181,21 @@ def test_chat_returns_the_evidence_pack(monkeypatch):
     assert [c["tool"] for c in evidence["tool_calls"]] == ["get_experts_for_component", "get_component_contributors"]
     assert set(evidence["tool_calls"][0]) == {"tool", "reason", "step", "inputs", "result_count", "returned_ids",
                                               "duration_ms", "error"}
+
+
+def test_the_stream_sends_each_steps_lookups_and_the_route_reason_as_it_goes():
+    # So the chat can show them while the answer streams in, before the evidence pack arrives.
+    from app.llm.progress import stream_question
+    llm = FakeChatModel(responses=[
+        '{"reason": "Names a component, so look up its experts.", "type": "structural", "component": "cache"}',
+        "Ada Park [Contributor1] is the cache expert [Component1]."])
+    events = list(stream_question("Who is the expert on the cache component?", llm))
+    steps = {e["step"]: e for e in events if e["type"] == "step"}
+    assert steps["classify"]["reason"] == "Names a component, so look up its experts."
+    assert all("reason" not in e for name, e in steps.items() if name != "classify")
+    assert [c["tool"] for c in steps["retrieve_structural"]["lookups"]] == [
+        "get_experts_for_component", "get_component_contributors"]
+    assert all(e["lookups"] == [] for name, e in steps.items() if name != "retrieve_structural")
+    # The same lookups the evidence pack lists at the end.
+    final = evidence_for(events[-1]["state"])
+    assert steps["retrieve_structural"]["lookups"] == [c.model_dump(mode="json") for c in final.tool_calls]

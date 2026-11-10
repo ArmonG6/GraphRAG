@@ -185,8 +185,15 @@ def stream_question(question: str, llm: BaseChatModel | None = None, *,
                 continue  # a first question: nothing was done
             now = time.perf_counter()
             label, detail = describe_step(node, update, state)
-            yield {"type": "step", "step": node, "label": label, "detail": detail,
-                   "seconds": round(now - last, 1), "next": next_step(node, state)}
+            # The step's own lookups, and for classify why the question took its route, so the chat
+            # can show them while the answer streams in, before the evidence pack arrives with it.
+            event = {"type": "step", "step": node, "label": label, "detail": detail,
+                     "seconds": round(now - last, 1), "next": next_step(node, state),
+                     "lookups": [call.model_dump(mode="json") for call in update.get("tool_calls", [])]}
+            plan = update.get("plan") if node == "classify" else None
+            if plan is not None and plan.reason:
+                event["reason"] = plan.reason
+            yield event
             last = now
             if node == "understand" and "asked" in update:
                 # How the follow-up was read, so the chat can show it while the answer streams in.

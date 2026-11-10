@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { Evidence, ProgressStep } from "./api/types";
+import type { Evidence, ProgressStep, ToolCall } from "./api/types";
 import Icon from "./Icon";
 import { type ChipContext, EvidenceCheck, formatMs, StepLookups, WhyButton } from "./Lookups";
 
@@ -81,14 +81,25 @@ export function LiveProgress({ steps, next }: { steps: ProgressStep[]; next: str
 export function StepsSummary({
   steps,
   evidence,
+  live,
   chips,
+  defaultOpen = false,
+  onOpenChange,
 }: {
   steps: ProgressStep[];
+  /** The finished answer's evidence pack. */
   evidence?: Evidence;
+  /** While the answer streams in, before the evidence arrives: the lookups so far and the route's reason. */
+  live?: { lookups: ToolCall[]; routeReason: string | null };
   chips: ChipContext;
+  /** Open from the start: it was open while the answer streamed in, so it stays open. */
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
   if (steps.length === 0 && !evidence) return null;
-  const calls = evidence?.tool_calls ?? [];
+  const calls = evidence?.tool_calls ?? live?.lookups ?? [];
+  const routeReason = evidence ? evidence.route_reason : live?.routeReason;
   const shownSteps = new Set(steps.map((s) => s.step));
   // Lookups whose step isn't listed, e.g. an answer from POST /chat, which has no steps.
   const loose = calls.filter((call) => !shownSteps.has(call.step));
@@ -98,12 +109,20 @@ export function StepsSummary({
       : formatMs(calls.reduce((sum, call) => sum + call.duration_ms, 0));
   const meta = [
     steps.length > 0 && `${steps.length} steps`,
-    evidence && (calls.length === 1 ? "1 lookup" : `${calls.length} lookups`),
+    (evidence || live) && (calls.length === 1 ? "1 lookup" : `${calls.length} lookups`),
     total,
   ].filter(Boolean);
 
   return (
-    <details className="steps-summary">
+    <details
+      className="steps-summary"
+      open={open}
+      onToggle={(e) => {
+        const isOpen = e.currentTarget.open;
+        setOpen(isOpen);
+        onOpenChange?.(isOpen);
+      }}
+    >
       <summary>
         <Icon name="layers" />
         <span>How this answer was found</span>
@@ -114,7 +133,7 @@ export function StepsSummary({
         {steps.length > 0 && (
           <ol className="steps">
             {steps.map((s, i) => (
-              <DoneStep key={i} step={s} reason={s.step === "classify" ? evidence?.route_reason : null}>
+              <DoneStep key={i} step={s} reason={s.step === "classify" ? routeReason : null}>
                 <StepLookups calls={calls.filter((call) => call.step === s.step)} chips={chips} />
               </DoneStep>
             ))}

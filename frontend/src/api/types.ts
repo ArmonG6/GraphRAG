@@ -143,7 +143,9 @@ export interface ProgressStep {
 export type ProgressEvent =
   /** `next`: the step now running, shown as in progress; null when nothing is left. */
   | { type: "start"; next: string }
-  | ({ type: "step"; next: string | null } & ProgressStep)
+  /** `lookups`: the step's own lookups; `reason`: why the question took its route (classify only).
+   *  Both let the chat show them while the answer streams in, before `evidence` arrives with it. */
+  | ({ type: "step"; next: string | null; lookups?: ToolCall[]; reason?: string } & ProgressStep)
   /** A follow-up rewritten to stand on its own, as the answer will read it (ChatResponse.understood_as). */
   | { type: "understood"; question: string }
   /** The tags the answer may cite, sent once before its text starts. */
