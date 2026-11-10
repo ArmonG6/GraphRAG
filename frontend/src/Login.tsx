@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactElement } from "react";
 import { isWorkEmail, lastMethod, signIn, type Session, type SignInMethod } from "./api/session";
 import Icon from "./Icon";
+import ThemeSwitch from "./ThemeSwitch";
 
 const MISSION =
   "To help clients succeed via quality, competence, and objectivity in IT, business processes, and management solutions.";
@@ -244,6 +245,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
           </p>
         </div>
         <p className="login-demo-note">Demo sign-in: no account is checked.</p>
+        <ThemeSwitch />
       </main>
     </div>
   );

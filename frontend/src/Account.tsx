@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { initials, type Session } from "./api/session";
+import ThemeSwitch from "./ThemeSwitch";
 
 const METHOD_LABEL = { microsoft: "Microsoft", github: "GitHub", email: "email link" } as const;
 
@@ -42,6 +43,10 @@ export default function Account({ session, onSignOut }: { session: Session; onSi
             <b>{session.name}</b>
             <span>{session.email}</span>
             <span className="account-method">Signed in with {METHOD_LABEL[session.method]}</span>
+          </div>
+          <div className="account-section">
+            <span className="account-section-label">Appearance</span>
+            <ThemeSwitch />
           </div>
           <button role="menuitem" onClick={onSignOut}>
             Sign out
