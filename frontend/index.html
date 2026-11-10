@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Contribution Intelligence</title>
+    <script>
+      // The saved theme (theme.ts), applied before the page draws so dark mode doesn't flash white.
+      try {
+        var theme = localStorage.getItem("contribution-intelligence.theme.v1");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
