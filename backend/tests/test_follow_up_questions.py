@@ -136,3 +136,21 @@ def test_a_first_question_streams_no_follow_up_step(monkeypatch):
     assert events[0] == {"type": "start", "next": "Understanding your question"}
     assert [e["step"] for e in events if e["type"] == "step"][0] == "classify"
     assert events[-1]["response"]["understood_as"] is None
+
+
+def test_the_stream_says_how_a_follow_up_was_read_before_the_answer_starts(monkeypatch):
+    _use_llm(monkeypatch, _rewrite(), PLAN, ANSWER)
+    events = _stream(FOLLOW_UP, HISTORY)
+    kinds = [e["type"] for e in events]
+    understood = kinds.index("understood")
+    assert events[understood] == {"type": "understood", "question": REWRITTEN}
+    assert kinds[understood - 1] == "step" and events[understood - 1]["step"] == "understand"
+    assert understood < kinds.index("token")  # shown before any of the answer's text
+
+
+def test_a_first_question_or_one_that_stands_on_its_own_sends_no_understood_event(monkeypatch):
+    _use_llm(monkeypatch, PLAN, ANSWER)
+    assert "understood" not in [e["type"] for e in _stream("What has Ada Park worked on?")]
+    question = "Who reviewed the most pull requests?"
+    _use_llm(monkeypatch, _rewrite(question), '{"type": "unsupported"}')
+    assert "understood" not in [e["type"] for e in _stream(question, HISTORY)]

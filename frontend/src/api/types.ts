@@ -89,6 +89,8 @@ export type ProgressEvent =
   /** `next`: the step now running, shown as in progress; null when nothing is left. */
   | { type: "start"; next: string }
   | ({ type: "step"; next: string | null } & ProgressStep)
+  /** A follow-up rewritten to stand on its own, as the answer will read it (ChatResponse.understood_as). */
+  | { type: "understood"; question: string }
   /** The tags the answer may cite, sent once before its text starts. */
   | { type: "citations"; citations: Record<string, Citation> }
   /** The next piece of the answer as the model writes it. A draft: the "answer" event replaces it. */

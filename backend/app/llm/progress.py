@@ -186,6 +186,9 @@ def stream_question(question: str, llm: BaseChatModel | None = None, *,
             yield {"type": "step", "step": node, "label": label, "detail": detail,
                    "seconds": round(now - last, 1), "next": next_step(node, state)}
             last = now
+            if node == "understand" and "asked" in update:
+                # How the follow-up was read, so the chat can show it while the answer streams in.
+                yield {"type": "understood", "question": update["question"]}
             if node == "assemble":
                 citations = update["context"].citations
                 yield {"type": "citations",
