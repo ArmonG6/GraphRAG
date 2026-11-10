@@ -111,3 +111,27 @@ def test_a_query_that_cant_run_ends_with_the_standard_reply(monkeypatch):
     assert steps[1]["detail"] == "the query couldn't be run" and steps[1]["next"] == "Preparing a reply"
     assert "unreachable" not in json.dumps(events)
     assert events[-1]["response"]["answer"] == QUERY_FAILED_ANSWER
+
+
+def test_answer_text_streams_word_by_word_and_matches_the_final_answer(monkeypatch):
+    answer = "Ada Park [Contributor1] is the cache expert [Component1]."
+    _use_llm(monkeypatch, '{"type": "structural", "component": "cache"}', answer)
+    events = _events("Who is the expert on the cache component?")
+    kinds = [e["type"] for e in events]
+
+    tokens = [e["text"] for e in events if e["type"] == "token"]
+    assert len(tokens) > 3                                   # a few words at a time, not all at once
+    assert "".join(tokens) == answer == events[-1]["response"]["answer"]
+    assert all("structural" not in t for t in tokens)         # the classifier's JSON is never sent
+
+    # The tags it may cite arrive before the first word, and the words before the answer step ends.
+    citations = next(e for e in events if e["type"] == "citations")["citations"]
+    assert citations["Contributor1"]["title"] == "Ada Park"
+    generate = next(i for i, e in enumerate(events) if e.get("step") == "generate")
+    assert kinds.index("citations") < kinds.index("token") < generate
+
+
+def test_refused_question_streams_no_answer_text(monkeypatch):
+    _use_llm(monkeypatch, '{"type": "unsupported"}')
+    kinds = {e["type"] for e in _events("Who is the worst developer?")}
+    assert "token" not in kinds and "citations" not in kinds

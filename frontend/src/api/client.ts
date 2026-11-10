@@ -7,8 +7,8 @@ import type { ChatRequest, ChatResponse, ProgressEvent } from "./types";
 const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false";
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
-/** Called with each start/step event while the answer is being prepared. */
-export type OnProgress = (event: Extract<ProgressEvent, { type: "start" | "step" }>) => void;
+/** Called with each event before the final answer: steps, then the answer's text as it is written. */
+export type OnProgress = (event: Exclude<ProgressEvent, { type: "answer" | "error" }>) => void;
 
 async function failure(res: Response): Promise<Error> {
   const detail = await res.text().catch(() => "");
