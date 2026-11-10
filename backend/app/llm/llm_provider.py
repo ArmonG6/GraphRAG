@@ -9,11 +9,13 @@ the LangChain chat-model interface.
 """
 
 import os
+import re
+from collections.abc import Iterator
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -52,6 +54,19 @@ class FakeChatModel(BaseChatModel):
         content = self.responses[self._next]
         self._next += 1
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=content))])
+
+    def _stream(self, messages: list[BaseMessage], stop: list[str] | None = None, run_manager: Any = None,
+                **kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        """The same scripted answer, a word at a time, like a real model streaming its reply.
+
+        Only used when something asks for a stream (the live answer in app/llm/progress.py).
+        """
+        content = self._generate(messages).generations[0].message.content
+        for piece in re.findall(r"\S+\s*|\s+", content):
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content=piece))
+            if run_manager:
+                run_manager.on_llm_new_token(piece, chunk=chunk)
+            yield chunk
 
     def with_structured_output(self, schema: type[BaseModel], **kwargs: Any) -> Runnable:
         """Parse the scripted answer as JSON into `schema`.

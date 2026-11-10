@@ -13,11 +13,11 @@ import {
   suggestionsFor,
   type RepoStatus,
 } from "./api/repos";
-import type { ChatTurn, ProgressStep } from "./api/types";
+import type { ChatTurn, Citation, ProgressStep } from "./api/types";
 import type { Session } from "./api/session";
 import Account from "./Account";
 import AddRepoDialog from "./AddRepoDialog";
-import AssistantMessage from "./AssistantMessage";
+import AssistantMessage, { LiveAnswer } from "./AssistantMessage";
 import Icon from "./Icon";
 import IngestionProgress from "./IngestionProgress";
 import { LiveProgress } from "./Progress";
@@ -33,8 +33,9 @@ const TOAST_MS = 6000;
 // How often the simulated ingestion moves on.
 const INGESTION_TICK_MS = 250;
 
-// What the backend has done so far for a question, and what it is doing now (null: nothing left).
-type Progress = { steps: ProgressStep[]; next: string | null };
+// What the backend has done so far for a question, and what it is doing now (null: nothing left),
+// then the answer's text as the model writes it, with the tags it may cite.
+type Progress = { steps: ProgressStep[]; next: string | null; text: string; citations: Record<string, Citation> };
 
 // Scrolling back down to within this many pixels of the bottom follows new text again.
 const STICK_PX = 40;
@@ -69,6 +70,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   const [progress, setProgress] = useState<ReadonlyMap<string, Progress>>(new Map());
   // The newest answer, which types itself out; answers reopened from the history show at once.
   const [freshId, setFreshId] = useState<string | null>(null);
+  // How much of the newest answer was already shown while it streamed in (in words and spaces).
+  const [freshStart, setFreshStart] = useState(0);
+  const liveShown = useRef(new Map<string, number>());
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
   const [toast, setToast] = useState<Toast | null>(null);
   const [repos, setRepos] = useState(loadRepos);
@@ -126,11 +130,25 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     if (stickToBottom.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, []);
 
-  useEffect(followBottom, [followBottom, activeId, messages.length, loading, activeProgress?.steps.length]);
+  useEffect(followBottom, [
+    followBottom,
+    activeId,
+    messages.length,
+    loading,
+    activeProgress?.steps.length,
+    activeProgress?.text.length,
+  ]);
 
   // The app only ever scrolls down, so any move up is the reader: stop following at once.
   // (A wheel or trackpad moves a few pixels at a time; waiting until they are far from the
   // bottom let the next word pull them back.)
+  const rememberShown = useCallback(
+    (tokens: number) => {
+      if (activeId) liveShown.current.set(activeId, tokens);
+    },
+    [activeId],
+  );
+
   function onMessagesScroll(e: UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
     const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -179,20 +197,29 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     addMessage(id, { id: newId(), role: "user", text: question });
     setInput("");
     setPending((prev) => new Set(prev).add(id));
-    const steps: ProgressStep[] = [];
-    const showProgress = (next: string | null) =>
-      setProgress((prev) => new Map(prev).set(id, { steps: [...steps], next }));
-    showProgress("Understanding your question");
+    const live: Progress = { steps: [], next: "Understanding your question", text: "", citations: {} };
+    const showProgress = () => setProgress((prev) => new Map(prev).set(id, { ...live, steps: [...live.steps] }));
+    showProgress();
     try {
       const response = await askQuestion({ question, history, repo }, undefined, (event) => {
         if (event.type === "step") {
           const { step, label, detail, seconds } = event;
-          steps.push({ step, label, detail, seconds });
+          live.steps.push({ step, label, detail, seconds });
+          live.next = event.next;
+        } else if (event.type === "start") {
+          live.next = event.next;
+        } else if (event.type === "citations") {
+          live.citations = event.citations;
+        } else {
+          live.text += event.text;
         }
-        showProgress(event.next);
+        showProgress();
       });
-      const message: ChatMessage = { id: newId(), role: "assistant", response, steps };
+      const message: ChatMessage = { id: newId(), role: "assistant", response, steps: live.steps };
       addMessage(id, message);
+      // The answer carries on typing from where the streamed draft got to (from the start
+      // when nothing streamed: a backend without streaming, or a standard reply).
+      setFreshStart(live.text ? (liveShown.current.get(id) ?? 0) : 0);
       setFreshId(message.id);
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
@@ -208,6 +235,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
         next.delete(id);
         return next;
       });
+      liveShown.current.delete(id);
     }
   }
 
@@ -402,12 +430,21 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
                   response={m.response}
                   steps={m.steps ?? []}
                   animate={m.id === freshId}
+                  startAt={m.id === freshId ? freshStart : 0}
                   onGrow={followBottom}
                 />
               ),
             )}
 
-            {loading && (
+            {loading && activeProgress?.text ? (
+              <LiveAnswer
+                key={active?.id}
+                text={activeProgress.text}
+                citations={activeProgress.citations}
+                onShown={rememberShown}
+                onGrow={followBottom}
+              />
+            ) : loading && (
               <div className="message assistant">
                 <div className="bubble">
                   {activeProgress ? (

@@ -87,5 +87,9 @@ export type ProgressEvent =
   /** `next`: the step now running, shown as in progress; null when nothing is left. */
   | { type: "start"; next: string }
   | ({ type: "step"; next: string | null } & ProgressStep)
+  /** The tags the answer may cite, sent once before its text starts. */
+  | { type: "citations"; citations: Record<string, Citation> }
+  /** The next piece of the answer as the model writes it. A draft: the "answer" event replaces it. */
+  | { type: "token"; text: string }
   | { type: "answer"; response: ChatResponse }
   | { type: "error"; message: string };

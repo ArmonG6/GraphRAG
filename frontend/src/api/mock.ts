@@ -140,6 +140,9 @@ function mockSteps(question: string, response: ChatResponse): MockStep[] {
 // Scales the steps' times, so the demo moves along faster than a real question.
 const MOCK_SPEED = 0.5;
 
+// Time between the answer's words while it streams in.
+const TOKEN_MS = 40;
+
 export function mockChat(request: ChatRequest, signal?: AbortSignal, onProgress?: OnProgress): Promise<ChatResponse> {
   return new Promise((resolve, reject) => {
     const timers: ReturnType<typeof setTimeout>[] = [];
@@ -157,15 +160,23 @@ export function mockChat(request: ChatRequest, signal?: AbortSignal, onProgress?
     }
 
     onProgress?.({ type: "start", next: "Understanding your question" });
-    let at = 0;
+    const at = (ms: number, run: () => void) => timers.push(setTimeout(run, ms));
+    let ms = 0;
     for (const step of mockSteps(request.question, response)) {
-      at += step.seconds * 1000 * MOCK_SPEED;
-      timers.push(
-        setTimeout(() => {
-          onProgress?.({ type: "step", ...step });
-          if (step.next === null) resolve(response);
-        }, at),
-      );
+      if (step.step === "generate") {
+        // The answer streams in a few words at a time, like the real model, then its step ends.
+        for (const piece of response.answer.match(/\S+\s*|\s+/g) ?? []) {
+          ms += TOKEN_MS;
+          at(ms, () => onProgress?.({ type: "token", text: piece }));
+        }
+      } else {
+        ms += step.seconds * 1000 * MOCK_SPEED;
+      }
+      at(ms, () => {
+        onProgress?.({ type: "step", ...step });
+        if (step.step === "assemble") onProgress?.({ type: "citations", citations: response.citations });
+        if (step.next === null) resolve(response);
+      });
     }
   });
 }

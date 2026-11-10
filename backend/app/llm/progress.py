@@ -7,7 +7,17 @@ stream_question() runs the same LangGraph pipeline as answer_question(), one nod
    "detail": 'looking for work on "shallow clone"', "seconds": 1.3,
    "next": "Searching commits and pull requests"}
 
-then a final {"type": "done", "state": <PipelineState>} that the API turns into its normal
+While the answer is written, its text arrives as it is generated, a few words at a time
+(LangGraph's "messages" stream, from the answer step only):
+
+  {"type": "citations", "citations": {"Contributor1": {...}, ...}}   once, after the evidence is gathered
+  {"type": "token", "text": "Ada Park [Contrib"}                       many, in order
+
+so the frontend can show the answer as it is written, with the tags it may cite. The text is
+a draft: the final answer (checked citations, cleaned up) is in the done event, which
+replaces it.
+
+Then a final {"type": "done", "state": <PipelineState>} that the API turns into its normal
 ChatResponse. `next` names the step that is now running (None after the last one), so the
 frontend can show it as in progress. Labels and details are written for the person asking:
 no node names, scores or IDs. The terminal step log (chain.py) is unchanged and still runs.
@@ -26,6 +36,10 @@ from app.llm.llm_provider import get_chat_model
 log = logging.getLogger(__name__)
 
 FIRST_STEP = "Understanding your question"
+
+# The pipeline step whose LLM output is the answer; other steps' LLM output (the classifier's
+# JSON, a written query) is never sent.
+ANSWER_STEP = "generate"
 
 # What runs next, shown as in progress until its event arrives.
 NEXT_LABEL = {
@@ -123,6 +137,15 @@ def next_step(node: str, state: PipelineState) -> str | None:
     return None
 
 
+def _text(content: Any) -> str:
+    """A streamed chunk's text: a string, or a list of content blocks from some providers."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+    return ""
+
+
 def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator[dict[str, Any]]:
     """Answer `question`, yielding a step event as each pipeline step finishes, then a done event."""
     llm = llm or get_chat_model()
@@ -132,8 +155,14 @@ def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator
 
     state: PipelineState = {"question": question}
     started = last = time.perf_counter()
-    for chunk in build_pipeline(llm).stream({"question": question}, stream_mode="updates"):
-        for node, update in chunk.items():
+    for mode, data in build_pipeline(llm).stream({"question": question}, stream_mode=["updates", "messages"]):
+        if mode == "messages":
+            message, meta = data
+            text = _text(message.content)
+            if text and meta.get("langgraph_node") == ANSWER_STEP:
+                yield {"type": "token", "text": text}
+            continue
+        for node, update in data.items():
             update = update or {}
             state.update(update)
             now = time.perf_counter()
@@ -141,5 +170,9 @@ def stream_question(question: str, llm: BaseChatModel | None = None) -> Iterator
             yield {"type": "step", "step": node, "label": label, "detail": detail,
                    "seconds": round(now - last, 1), "next": next_step(node, state)}
             last = now
+            if node == "assemble":
+                citations = update["context"].citations
+                yield {"type": "citations",
+                       "citations": {tag: c.model_dump(mode="json") for tag, c in citations.items()}}
     log.info("=== Done in %.1fs", time.perf_counter() - started)
     yield {"type": "done", "state": state}

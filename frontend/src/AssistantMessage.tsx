@@ -69,24 +69,126 @@ function ChipIcon({ kind }: { kind: "contributor" | "component" | "file" }) {
   );
 }
 
-const TOKENS_PER_TICK = 2;
+// fresh: the token was just revealed, so it fades in; tokens already on screen don't fade again.
+function TokenView({
+  token,
+  fresh,
+  selectedId,
+  onToggle,
+}: {
+  token: Token;
+  fresh: boolean;
+  selectedId?: string | null;
+  onToggle?: (id: string) => void;
+}) {
+  const fade = fresh ? "word-in" : undefined;
+  if (token.type === "text") {
+    return token.bold ? <strong className={fade}>{token.text}</strong> : <span className={fade}>{token.text}</span>;
+  }
+  const { citation } = token;
+  return (
+    <button
+      className={`chip chip-${citation.kind}${selectedId === citation.ref_id ? " active" : ""}${fresh ? " word-in" : ""}`}
+      onClick={() => onToggle?.(citation.ref_id)}
+      title={citation.title}
+      aria-label={`${citation.kind}: ${citation.title}`}
+      tabIndex={onToggle ? undefined : -1}
+    >
+      <ChipLabel citation={citation} />
+    </button>
+  );
+}
+
+// While the answer streams in, the text can end mid-way through a tag ("[Contrib") or a bold
+// ("**main"): hold back the unfinished tag, and close the bold so it shows bold already.
+function draftAnswer(text: string): string {
+  const trimmed = text.replace(/\[[A-Za-z]*\d*$/, "");
+  return (trimmed.split("**").length - 1) % 2 === 1 ? `${trimmed}**` : trimmed;
+}
+
+// Pace: one word or space every TICK_MS (about 14 words a second), whether the words arrive
+// in bursts from the model or all at once. Far behind (a long answer), it goes a little faster
+// so the reader isn't kept waiting.
 const TICK_MS = 35;
 
 function prefersReducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
+function stepFor(behind: number): number {
+  return behind > 80 ? 3 : behind > 30 ? 2 : 1;
+}
+
+/** How many of `total` tokens to show: counts up from `start` at a steady pace, following `total` as it grows. */
+function useReveal(total: number, start: number): number {
+  const [shown, setShown] = useState(() => (prefersReducedMotion() ? total : Math.min(start, total)));
+  useEffect(() => {
+    if (shown >= total) return;
+    if (prefersReducedMotion()) {
+      setShown(total);
+      return;
+    }
+    const timer = setTimeout(() => setShown((n) => Math.min(total, n + stepFor(total - n))), TICK_MS);
+    return () => clearTimeout(timer);
+  }, [shown, total]);
+  return Math.min(shown, total);
+}
+
+/**
+ * The answer as the model writes it, before the checked answer replaces it. Words arrive in
+ * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
+ * carries on from there.
+ */
+export function LiveAnswer({
+  text,
+  citations,
+  onShown,
+  onGrow,
+}: {
+  text: string;
+  citations: Record<string, Citation>;
+  onShown: (tokens: number) => void;
+  onGrow: () => void;
+}) {
+  const tokens = useMemo(
+    () => answerTokens({ answer: draftAnswer(text), citations, nodes: [], edges: [], omitted: {} }),
+    [text, citations],
+  );
+  const shown = useReveal(tokens.length, 0);
+
+  useEffect(() => {
+    onShown(shown);
+    onGrow();
+  }, [shown, onShown, onGrow]);
+
+  return (
+    <div className="message assistant">
+      <div className="bubble" aria-busy="true">
+        <p className="answer">
+          {tokens.slice(0, shown).map((token, i) => (
+            <TokenView key={i} token={token} fresh />
+          ))}
+          <span className="caret" aria-hidden />
+        </p>
+      </div>
+    </div>
+  );
+}
+
 // animate: type the answer out. Only a new answer does; one reopened from the history shows at once.
+// startAt: words already shown while it streamed in, so the typing carries on from there.
 export default function AssistantMessage({
   response,
   steps,
   animate,
+  startAt = 0,
   onGrow,
 }: {
   response: ChatResponse;
   /** How the answer was found; empty for answers saved before steps were kept. */
   steps: ProgressStep[];
   animate: boolean;
+  startAt?: number;
   onGrow: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,15 +197,10 @@ export default function AssistantMessage({
   // Words and whitespace become separate tokens; citations stay whole.
   const tokens = useMemo(() => answerTokens(response), [response]);
 
-  // Typewriter: reveal a couple of tokens per tick until the answer is complete.
-  const [shown, setShown] = useState(() => (animate && !prefersReducedMotion() ? 0 : tokens.length));
+  // Typewriter: reveal the tokens at the same pace as the live answer until it is complete.
+  const [firstShown] = useState(() => (animate ? startAt : tokens.length)); // on screen before this mounted
+  const shown = useReveal(tokens.length, firstShown);
   const done = shown >= tokens.length;
-
-  useEffect(() => {
-    if (done) return;
-    const timer = setTimeout(() => setShown((n) => n + TOKENS_PER_TICK), TICK_MS);
-    return () => clearTimeout(timer);
-  }, [shown, done]);
 
   useEffect(() => {
     onGrow();
@@ -124,25 +221,9 @@ export default function AssistantMessage({
     <div className="message assistant">
       <div className="bubble">
         <p className="answer">
-          {tokens.slice(0, shown).map((token, i) =>
-            token.type === "text" ? (
-              token.bold ? (
-                <strong key={i}>{token.text}</strong>
-              ) : (
-                <span key={i}>{token.text}</span>
-              )
-            ) : (
-              <button
-                key={i}
-                className={`chip chip-${token.citation.kind}${selectedId === token.citation.ref_id ? " active" : ""}`}
-                onClick={() => toggle(token.citation.ref_id)}
-                title={token.citation.title}
-                aria-label={`${token.citation.kind}: ${token.citation.title}`}
-              >
-                <ChipLabel citation={token.citation} />
-              </button>
-            ),
-          )}
+          {tokens.slice(0, shown).map((token, i) => (
+            <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />
+          ))}
           {!done && <span className="caret" aria-hidden />}
         </p>
 
