@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { splitAnswer } from "./api/citations";
-import type { ChatResponse, Citation, ProgressStep } from "./api/types";
+import type { ChatResponse, Citation, ProgressStep, ToolCall } from "./api/types";
+import CitationChip from "./Chip";
 import Graph from "./Graph";
+import type { ChipContext } from "./Lookups";
+import WhyThesePeople from "./People";
 import { StepsSummary } from "./Progress";
 
 type Token = { type: "text"; text: string; bold: boolean } | { type: "citation"; citation: Citation };
@@ -26,49 +29,6 @@ function answerTokens(response: ChatResponse): Token[] {
   });
 }
 
-// The answer already names each person, file and component in words, so their chips
-// show only an icon; commits and PRs show their short ID.
-function ChipLabel({ citation }: { citation: Citation }) {
-  switch (citation.kind) {
-    case "commit":
-      return <>{citation.ref_id.slice(0, 7)}</>;
-    case "pr":
-      return <>#{citation.ref_id.split("#").pop()}</>;
-    case "row":
-      return <>{citation.label.replace(/^Row/, "row ")}</>;
-    case "component":
-      // Named, like a commit's short SHA: several folder icons in a row couldn't be told apart.
-      return (
-        <>
-          <ChipIcon kind="component" />
-          {citation.title || citation.ref_id.split(":").pop()}
-        </>
-      );
-    default:
-      return <ChipIcon kind={citation.kind} />;
-  }
-}
-
-function ChipIcon({ kind }: { kind: "contributor" | "component" | "file" }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden>
-      {kind === "contributor" ? (
-        <>
-          <circle cx="8" cy="5" r="2.75" />
-          <path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5" />
-        </>
-      ) : kind === "file" ? (
-        <>
-          <path d="M4 1.75h5l3 3v9.5H4z" />
-          <path d="M9 1.75v3h3" />
-        </>
-      ) : (
-        <path d="M1.75 4.25h4.5l1.5 1.5h6.5v8H1.75z" />
-      )}
-    </svg>
-  );
-}
-
 // fresh: the token was just revealed, so it fades in; tokens already on screen don't fade again.
 function TokenView({
   token,
@@ -87,15 +47,12 @@ function TokenView({
   }
   const { citation } = token;
   return (
-    <button
-      className={`chip chip-${citation.kind}${selectedId === citation.ref_id ? " active" : ""}${fresh ? " word-in" : ""}`}
-      onClick={() => onToggle?.(citation.ref_id)}
-      title={citation.title}
-      aria-label={`${citation.kind}: ${citation.title}`}
-      tabIndex={onToggle ? undefined : -1}
-    >
-      <ChipLabel citation={citation} />
-    </button>
+    <CitationChip
+      citation={citation}
+      active={selectedId === citation.ref_id}
+      onClick={onToggle && (() => onToggle(citation.ref_id))}
+      className={fade}
+    />
   );
 }
 
@@ -134,11 +91,6 @@ function useReveal(total: number, start: number): number {
   return Math.min(shown, total);
 }
 
-/**
- * The answer as the model writes it, before the checked answer replaces it. Words arrive in
- * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
- * carries on from there.
- */
 /** How a follow-up was read: shown above its answer, from the moment the answer starts streaming. */
 function UnderstoodAs({ question }: { question: string | null | undefined }) {
   if (!question) return null;
@@ -149,16 +101,30 @@ function UnderstoodAs({ question }: { question: string | null | undefined }) {
   );
 }
 
+/**
+ * The answer as the model writes it, before the checked answer replaces it. Words arrive in
+ * bursts and are shown at a steady pace; `onShown` reports how far it got, so the final answer
+ * carries on from there. The steps so far stay above it, with their lookups; `onStepsOpen`
+ * reports whether they were opened, so the final answer keeps them open.
+ */
 export function LiveAnswer({
   text,
   citations,
   understoodAs,
+  steps,
+  lookups,
+  routeReason,
+  onStepsOpen,
   onShown,
   onGrow,
 }: {
   text: string;
   citations: Record<string, Citation>;
   understoodAs: string | null;
+  steps: ProgressStep[];
+  lookups: ToolCall[];
+  routeReason: string | null;
+  onStepsOpen: (open: boolean) => void;
   onShown: (tokens: number) => void;
   onGrow: () => void;
 }) {
@@ -167,6 +133,15 @@ export function LiveAnswer({
     [text, citations],
   );
   const shown = useReveal(tokens.length, 0);
+  // The facts cited so far, as the finished answer lists only the facts it cites: the lookups'
+  // chips then grow with the text instead of showing every fact the answer may cite.
+  const cited = useMemo(
+    () =>
+      Object.fromEntries(
+        tokens.slice(0, shown).flatMap((t) => (t.type === "citation" ? [[t.citation.label, t.citation]] : [])),
+      ),
+    [tokens, shown],
+  );
 
   useEffect(() => {
     onShown(shown);
@@ -177,6 +152,13 @@ export function LiveAnswer({
     <div className="message assistant">
       <div className="bubble" aria-busy="true">
         <UnderstoodAs question={understoodAs} />
+        {/* No graph yet, so its chips can't be clicked until the answer is done. */}
+        <StepsSummary
+          steps={steps}
+          live={{ lookups, routeReason }}
+          chips={{ citations: cited, selectedId: null }}
+          onOpenChange={onStepsOpen}
+        />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh />
@@ -190,11 +172,13 @@ export function LiveAnswer({
 
 // animate: type the answer out. Only a new answer does; one reopened from the history shows at once.
 // startAt: words already shown while it streamed in, so the typing carries on from there.
+// stepsOpen: "How this answer was found" was opened while it streamed in, so it starts open.
 export default function AssistantMessage({
   response,
   steps,
   animate,
   startAt = 0,
+  stepsOpen = false,
   onGrow,
 }: {
   response: ChatResponse;
@@ -202,6 +186,7 @@ export default function AssistantMessage({
   steps: ProgressStep[];
   animate: boolean;
   startAt?: number;
+  stepsOpen?: boolean;
   onGrow: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -229,11 +214,15 @@ export default function AssistantMessage({
   function toggle(id: string) {
     setSelectedId((current) => (current === id ? null : id));
   }
+  // Chips in the steps and the notes select facts the same way the answer's do.
+  const chips: ChipContext = { citations: response.citations, selectedId, onToggle: toggle };
 
   return (
     <div className="message assistant">
       <div className="bubble">
         <UnderstoodAs question={response.understood_as} />
+        {/* Shown from the start, so the steps stay in view while the answer types out. */}
+        <StepsSummary steps={steps} evidence={response.evidence} chips={chips} defaultOpen={stepsOpen} />
         <p className="answer">
           {tokens.slice(0, shown).map((token, i) => (
             <TokenView key={i} token={token} fresh={i >= firstShown} selectedId={selectedId} onToggle={toggle} />
@@ -243,7 +232,7 @@ export default function AssistantMessage({
 
         {done && (
           <div className="reveal">
-            <StepsSummary steps={steps} />
+            <WhyThesePeople people={response.evidence?.people ?? []} chips={chips} />
 
             {selectedId && (
               <dl className="detail">

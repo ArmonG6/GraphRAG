@@ -39,7 +39,17 @@ def test_stream_reports_each_step_then_the_same_answer_as_chat(monkeypatch):
     final = events[-1]
     assert final["type"] == "answer"
     _use_llm(monkeypatch, *llm)
-    assert final["response"] == client.post("/chat", json={"question": "Who is the expert on the cache component?"}).json()
+    chat = client.post("/chat", json={"question": "Who is the expert on the cache component?"}).json()
+    assert _without_timings(final["response"]) == _without_timings(chat)
+    assert [c["tool"] for c in final["response"]["evidence"]["tool_calls"]] == [
+        "get_experts_for_component", "get_component_contributors"]
+
+
+def _without_timings(response):
+    """A response without its lookups' timings, which differ from one run to the next."""
+    for call in response["evidence"]["tool_calls"]:
+        call.pop("duration_ms")
+    return response
 
 
 def test_topic_question_says_what_it_searched_for(monkeypatch):
@@ -82,7 +92,7 @@ QUERY = "MATCH (p:Contributor)-[:AUTHORED]->(c:Commit) RETURN p.name AS person, 
 
 def test_whole_repository_question_runs_a_written_query(monkeypatch):
     rows = [{"person": "Ada Park", "commits": 3}]
-    monkeypatch.setattr(chain, "run_cypher", lambda q: QueryResult(ok=True, query=q, columns=["person", "commits"], rows=rows))
+    monkeypatch.setattr(chain, "run_cypher", lambda query: QueryResult(ok=True, query=query, columns=["person", "commits"], rows=rows))
     _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}), "Ada Park made the most commits [Row1].")
     events = _events("Who has the most commits?")
     steps = [e for e in events if e["type"] == "step"]
@@ -94,7 +104,7 @@ def test_whole_repository_question_runs_a_written_query(monkeypatch):
 
 
 def test_a_query_that_finds_nothing_is_still_answered(monkeypatch):
-    monkeypatch.setattr(chain, "run_cypher", lambda q: QueryResult(ok=True, query=q, columns=["person"], rows=[]))
+    monkeypatch.setattr(chain, "run_cypher", lambda query: QueryResult(ok=True, query=query, columns=["person"], rows=[]))
     _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}), "The query found nobody.")
     steps = [e for e in _events("Who has the most commits?") if e["type"] == "step"]
     assert steps[1]["detail"] == "found no rows"
@@ -103,7 +113,7 @@ def test_a_query_that_finds_nothing_is_still_answered(monkeypatch):
 
 def test_a_query_that_cant_run_ends_with_the_standard_reply(monkeypatch):
     failed = QueryResult(ok=False, query=QUERY, error=QueryError(kind="connection", message="Neo4j is unreachable"))
-    monkeypatch.setattr(chain, "run_cypher", lambda q: failed)
+    monkeypatch.setattr(chain, "run_cypher", lambda query: failed)
     _use_llm(monkeypatch, '{"type": "query"}', json.dumps({"query": QUERY}))
     events = _events("Who has the most commits?")
     steps = [e for e in events if e["type"] == "step"]

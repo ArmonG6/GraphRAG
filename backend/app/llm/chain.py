@@ -20,13 +20,14 @@ Run from the backend/ folder:
 
 import argparse
 import logging
+import operator
 import os
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date
-from typing import TypedDict
+from typing import Annotated, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
@@ -34,6 +35,7 @@ from langgraph.graph import END, START, StateGraph
 from app.config import load_local_env
 from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.context_assembly import AssembledContext, assemble_context, llm_safe
+from app.llm.evidence import Evidence, Route, ToolCall, ToolCallLog, build_evidence
 from app.llm.prompts.answer_generation import FAILED_ANSWER, generate_answer
 from app.llm.prompts.cypher_writer import write_cypher
 from app.llm.prompts.followup_rewriter import Turn, rewrite_followup
@@ -83,6 +85,7 @@ class PipelineState(TypedDict, total=False):
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
     cypher: QueryResult                     # set by retrieval (questions that need their own query)
+    tool_calls: Annotated[list[ToolCall], operator.add]  # set by retrieval: each step's lookups, added up
     notes: list[str]                        # caveats for the LLM, e.g. a time limit that could not be applied
     context: AssembledContext               # set by assemble
     answer: AnswerResult                    # set by generate, or directly for questions we cannot answer
@@ -97,7 +100,7 @@ def _time_notes(plan: QueryPlan) -> list[str]:
     return [f'The time limit "{plan.time_range}" could not be applied; results cover all history.']
 
 
-def retrieve_structural(plan: QueryPlan) -> PipelineState:
+def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None) -> PipelineState:
     """Follow graph relationships from the person and/or component the question names.
 
     Callers only route here when the plan names at least one of them. The repo
@@ -106,22 +109,37 @@ def retrieve_structural(plan: QueryPlan) -> PipelineState:
     A component name that matches no component ("the authentication module" when the folder is
     authmanager) is searched for as a topic instead, so the question still gets an answer.
     The returned plan is then the topical one, so the answer is written from search results.
+    Every lookup is recorded in `calls` and returned as "tool_calls", for the evidence pack.
     """
-    update: PipelineState = {"notes": _time_notes(plan)}
+    calls = calls or ToolCallLog("retrieve_structural")
+    update: PipelineState = {"notes": _time_notes(plan), "tool_calls": calls.calls}
     if plan.person:
-        update["profile"] = traversal.get_contributor_activity(plan.person)
+        update["profile"] = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'The question names "{plan.person}", so find who that is and what they have worked on.')
     if not plan.component:
         return update
     key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
-        found = retrieve_topical(topical)
+        found = retrieve_topical(topical, calls, search_reason=(
+            f'No component is called "{plan.component}", so search commit summaries for it instead.'))
         notes = update["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
         return {**update, **found, "notes": notes, "plan": topical}
-    update["experts"] = traversal.get_experts_for_component(key)
-    update["contributors"] = traversal.get_component_contributors(key)
+    name = _component_name(key)
+    update["experts"] = calls.run(
+        "get_experts_for_component", traversal.get_experts_for_component, component=key,
+        reason=f"The question asks about the {name} component, so find who knows it best.")
+    update["contributors"] = calls.run(
+        "get_component_contributors", traversal.get_component_contributors, component=key,
+        reason=f"Find everyone who has worked on {name}, not only its experts.")
     return update
+
+
+def _component_name(key: str) -> str:
+    """'acme/shop:cache' -> 'cache'."""
+    return key.split(":", 1)[-1]
 
 
 def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], limit: int) -> list[str]:
@@ -136,45 +154,61 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
     return (specific or ranked)[:limit]
 
 
-def retrieve_topical(plan: QueryPlan) -> PipelineState:
+def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
+                     search_reason: str | None = None) -> PipelineState:
     """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
 
     Search finds what the question is about; the expertise scores come from each
-    component's whole history, not only from the matching commits.
+    component's whole history, not only from the matching commits. Every lookup is
+    recorded in `calls` and returned as "tool_calls", for the evidence pack; `search_reason`
+    replaces the commit search's usual reason, when another step searches instead.
     """
+    calls = calls or ToolCallLog("retrieve_topical")
     topic = plan.topic_text or ""
     notes = _time_notes(plan)
     component = traversal.resolve_component_key(plan.component, plan.repo) if plan.component else None
     if plan.component and component is None:
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
-    commit_hits = vector_search.search_commits_by_topic(topic, repo=plan.repo, component=component)
-    pr_hits = vector_search.search_prs_by_topic(topic, repo=plan.repo, component=component)
-    experts = [
-        row
-        for key in top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)
-        for row in traversal.get_experts_for_component(key)
-    ]
+    scope = {"topic": topic, "repo": plan.repo, "component": component}
+    commit_hits = calls.run(
+        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
+        reason=search_reason or f'Find the commits whose summaries are closest in meaning to "{topic}".')
+    pr_hits = calls.run(
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope,
+        reason=f'Find pull requests about "{topic}", which also show who reviewed the work.')
+    experts: list[ExpertRow] = []
+    for rank, key in enumerate(top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)):
+        experts += calls.run(
+            "get_experts_for_component", traversal.get_experts_for_component, component=key,
+            reason=f"The matches touched {_component_name(key)} {'most' if rank == 0 else 'next most'}, "
+                   "so find who knows it best.")
     update: PipelineState = {
         "commit_hits": commit_hits,
         "pr_hits": pr_hits,
         "experts": experts,
         "notes": notes,
+        "tool_calls": calls.calls,
     }
     if plan.person:
-        update["profile"] = traversal.get_contributor_activity(plan.person)
+        update["profile"] = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'The question also names "{plan.person}", so look up what they have worked on.')
     return update
 
 
-def names_in_graph(plan: QueryPlan) -> list[str]:
+def names_in_graph(plan: QueryPlan, calls: ToolCallLog | None = None) -> list[str]:
     """Who and what the question names, with their IDs in the graph, for the query writer.
 
     People are found the way person lookups find them (name, login or a git author name:
     "Preslav" is Pres Mihaylov), which a query matching on names alone would miss.
     """
+    calls = calls or ToolCallLog("retrieve_by_query")
     found: list[str] = []
     if plan.person:
-        profile = traversal.get_contributor_activity(plan.person)
+        profile = calls.run(
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
+            reason=f'Find who "{plan.person}" is, so the query can match them exactly.')
         if profile is None:
             found.append(f'No one in the graph matches "{plan.person}".')
         else:
@@ -194,11 +228,13 @@ def names_in_graph(plan: QueryPlan) -> list[str]:
 def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> PipelineState:
     """Have the LLM write a read-only Cypher query and run it, with one retry on failure.
 
-    Returns {"cypher": result} with the last result, failed or not, or {} when the LLM wrote
-    no query. run_cypher rejects anything that writes and caps the rows and the time.
+    Returns {"cypher": result} with the last result, failed or not, or no "cypher" when the
+    LLM wrote no query. run_cypher rejects anything that writes and caps the rows and the time.
+    Every lookup, including each attempt at the query, is returned as "tool_calls".
     """
+    calls = ToolCallLog("retrieve_by_query")
     today = date.today()
-    names = names_in_graph(plan)
+    names = names_in_graph(plan, calls)
     # The answer step reads the query too, so it gets the same facts the writer had.
     notes = [f"Today is {today.isoformat()}.", *names]
     failed: QueryResult | None = None
@@ -211,19 +247,21 @@ def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel) -> Pip
             break
         log.info("   query (LLM, %.1fs):\n%s", took, "\n".join(f"     {line}" for line in query.splitlines()))
         start = time.perf_counter()
-        result = run_cypher(query)
+        reason = ("No fixed lookup can answer this, so run a read-only query written for the question."
+                  if failed is None else f"The first query failed ({failed.error.kind}), so run the corrected one.")
+        result = calls.run("run_cypher", run_cypher, query=query, reason=reason)
         took = time.perf_counter() - start
         if result.ok:
             log.info("   found %s (%.1fs)%s", _plural(len(result.rows), "row"), took,
                      ", more were cut" if result.truncated else "")
-            return {"cypher": result, "notes": notes}
+            return {"cypher": result, "notes": notes, "tool_calls": calls.calls}
         log.info("   failed (%s, %.1fs): %s", result.error.kind, took, _first_line(result.error.message))
         failed = result
         if result.error.kind in NOT_RETRIED:
             break
         if attempt < QUERY_ATTEMPTS:
             log.info("   asking the LLM to fix it")
-    return {"cypher": failed} if failed else {}
+    return {"cypher": failed, "tool_calls": calls.calls} if failed else {"tool_calls": calls.calls}
 
 
 # --- Step log -------------------------------------------------------------------------
@@ -315,6 +353,8 @@ def build_pipeline(llm: BaseChatModel):
         start = time.perf_counter()
         plan = classify_question(state["question"], llm)
         log.info("1. Classify (LLM, %.1fs): %s", time.perf_counter() - start, describe_plan(plan))
+        if plan.reason:
+            log.info("   why: %s", plan.reason)
         return {"plan": plan}
 
     def search(state: PipelineState) -> PipelineState:
@@ -410,6 +450,26 @@ def build_pipeline(llm: BaseChatModel):
     graph.add_edge("unsupported", END)
     graph.add_edge("query_failed", END)
     return graph.compile()
+
+
+# --- Evidence pack ----------------------------------------------------------------------
+
+ROUTE_OF_STEP: dict[str, Route] = {
+    "retrieve_topical": "topical",
+    "retrieve_structural": "structural",
+    "retrieve_by_query": "query",
+    "unsupported": "unsupported",
+}
+
+
+def evidence_for(state: PipelineState) -> Evidence:
+    """The evidence pack for a finished question: every lookup made, and whether each citation traces to one."""
+    plan = state.get("plan")
+    route = ROUTE_OF_STEP[route_after_classify(state)] if plan is not None else "unsupported"
+    answer = state.get("answer")
+    return build_evidence(route, state.get("tool_calls", []), answer.citations if answer else [],
+                          route_reason=plan.reason if plan is not None else None,
+                          people=answer.people if answer else [])
 
 
 # --- Entry point ----------------------------------------------------------------------

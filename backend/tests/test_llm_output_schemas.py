@@ -20,7 +20,7 @@ def test_fields_default_to_empty():
 
 
 def test_fields_match_the_agreed_design():
-    assert set(QueryPlan.model_fields) == {"type", "topic_text", "repo", "component", "person", "time_range"}
+    assert set(QueryPlan.model_fields) == {"reason", "type", "topic_text", "repo", "component", "person", "time_range"}
 
 
 def test_round_trips_through_json():

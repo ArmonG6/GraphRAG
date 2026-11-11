@@ -59,7 +59,7 @@ def test_judging_people_is_unsupported():
 
 
 def test_subsystems_modules_and_packages_are_components():
-    plans = dict(EXAMPLES)
+    plans = {question: plan.model_copy(update={"reason": None}) for question, plan in EXAMPLES}
     assert plans["Who knows the storage subsystem best?"] == QueryPlan(type="structural", component="storage")
     assert plans["Who maintains the api module?"] == QueryPlan(type="structural", component="api")
     system = _render()[0].content
@@ -67,7 +67,7 @@ def test_subsystems_modules_and_packages_are_components():
 
 
 def test_lookup_versus_query_boundary_is_taught():
-    plans = dict(EXAMPLES)
+    plans = {question: plan.model_copy(update={"reason": None}) for question, plan in EXAMPLES}
     assert plans["What is @samlee an expert in?"].type == "structural"
     # Names a person but needs more than their profile, so it's a query, with the person kept.
     assert plans["If Ada left, which components would have no other expert?"] == QueryPlan(type="query", person="Ada")

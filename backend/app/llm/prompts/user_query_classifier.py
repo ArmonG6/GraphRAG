@@ -24,6 +24,8 @@ so the system knows how to look up the answer in a graph of contributors, commit
 pull requests, files and components.
 
 Rules:
+- First write the reason: one short sentence saying what the question asks, and so how \
+to look it up, as in the examples. Describe the question; never judge people.
 - Choose exactly one type: structural, query, topical or unsupported.
 - structural: a direct lookup about one named component, person or repository: who \
 knows it or works on it, or what someone has worked on or is an expert in.
@@ -46,42 +48,42 @@ Do not guess a component, person, repository or time range."""
 EXAMPLES: list[tuple[str, QueryPlan]] = [
     # structural
     ("Who is the expert on the cache component?",
-     QueryPlan(type="structural", component="cache")),
+     QueryPlan(reason="Asks who knows a named component, so look up its experts.", type="structural", component="cache")),
     ("What has Ada worked on in the last 3 months?",
-     QueryPlan(type="structural", person="Ada", time_range="last 3 months")),
+     QueryPlan(reason="Asks what one named person has worked on, so look up their activity.", type="structural", person="Ada", time_range="last 3 months")),
     ("What is @samlee an expert in?",
-     QueryPlan(type="structural", person="@samlee")),
+     QueryPlan(reason="Asks what one named person is an expert in, so look up their activity.", type="structural", person="@samlee")),
     ("Who knows the storage subsystem best?",
-     QueryPlan(type="structural", component="storage")),
+     QueryPlan(reason="Names the storage subsystem, a part of the code, so look up who knows it.", type="structural", component="storage")),
     ("Who maintains the api module?",
-     QueryPlan(type="structural", component="api")),
+     QueryPlan(reason="Asks who maintains a named module, so look up its experts and contributors.", type="structural", component="api")),
     # query
     ("Which components does only one person understand?",
-     QueryPlan(type="query")),
+     QueryPlan(reason="Asks which components have just one expert, which takes counting across the graph, so write a query.", type="query")),
     ("How many people have contributed to the api folder in acme/shop?",
-     QueryPlan(type="query", component="api", repo="acme/shop")),
+     QueryPlan(reason="Asks for a count of contributors, so write a query.", type="query", component="api", repo="acme/shop")),
     ("If Ada left, which components would have no other expert?",
-     QueryPlan(type="query", person="Ada")),
+     QueryPlan(reason="A what-if about Ada leaving, which takes comparing each component's experts, so write a query.", type="query", person="Ada")),
     ("Who reviewed the most pull requests last year?",
-     QueryPlan(type="query", time_range="last year")),
+     QueryPlan(reason="Asks for a ranking of reviewers, so write a query.", type="query", time_range="last year")),
     # topical
     ("Who knows the caching logic?",
-     QueryPlan(type="topical", topic_text="caching logic")),
+     QueryPlan(reason="Asks who knows a concept, so search commit and pull request summaries for it by meaning.", type="topical", topic_text="caching logic")),
     ("Who reviewed the retry backoff changes in acme/shop?",
-     QueryPlan(type="topical", topic_text="retry backoff", repo="acme/shop")),
+     QueryPlan(reason="Asks who reviewed changes to a feature, so search for those changes by meaning.", type="topical", topic_text="retry backoff", repo="acme/shop")),
     ("Who has worked on image uploads since August?",
-     QueryPlan(type="topical", topic_text="image uploads", time_range="since August")),
+     QueryPlan(reason="Asks who worked on a feature, so search for it by meaning.", type="topical", topic_text="image uploads", time_range="since August")),
     ("Who understands how authentication tokens are refreshed in the api component?",
-     QueryPlan(type="topical", topic_text="authentication token refresh", component="api")),
+     QueryPlan(reason="Asks about a behaviour inside a component, so search for it by meaning there.", type="topical", topic_text="authentication token refresh", component="api")),
     # unsupported
     ("Write me a function that reverses a string.",
-     QueryPlan(type="unsupported")),
+     QueryPlan(reason="Asks for code to be written, not about this repository.", type="unsupported")),
     ("Who is the worst developer on the team?",
-     QueryPlan(type="unsupported")),
+     QueryPlan(reason="Asks to judge a person's worth, which this app never does.", type="unsupported")),
     ("What's the weather in Toronto?",
-     QueryPlan(type="unsupported")),
+     QueryPlan(reason="Asks about the weather, not about this repository.", type="unsupported")),
     ("Should we rewrite the backend in Rust?",
-     QueryPlan(type="unsupported")),
+     QueryPlan(reason="Asks for an opinion, not about who did what in this repository.", type="unsupported")),
 ]
 
 
@@ -101,7 +103,7 @@ CLASSIFIER_PROMPT = ChatPromptTemplate.from_messages([
     ("human", "{question}"),
 ])
 
-_TEXT_FIELDS = ("topic_text", "repo", "component", "person", "time_range")
+_TEXT_FIELDS = ("reason", "topic_text", "repo", "component", "person", "time_range")
 
 
 def _clean(plan: QueryPlan, question: str) -> QueryPlan:

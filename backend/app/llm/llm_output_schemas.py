@@ -23,6 +23,11 @@ class QueryPlan(BaseModel):
     Fill in only what the question actually says; leave every other field null.
     """
 
+    reason: str | None = Field(default=None, description=(
+        "One short sentence: what the question asks, and so how to look it up. E.g. 'Asks who knows a "
+        "concept, so search commit and pull request summaries for it by meaning.' or 'Asks about the "
+        "weather, not about this repository.' Describe the question; never judge people."
+    ))
     type: QueryType = Field(description=(
         "structural: a direct lookup about one named component, person or repo: who knows it or works "
         "on it, or what someone has worked on or is an expert in. E.g. 'Who is the expert on the cache "
@@ -58,6 +63,14 @@ class QueryPlan(BaseModel):
     ))
 
 
+class PersonReason(BaseModel):
+    """One line of an answer's "Why these people" note: a person it names, and the evidence for them."""
+
+    name: str = Field(description="The person as the note names them.")
+    contributor_id: str | None = Field(default=None, description="From the line's [Contributor] tag, if it has one.")
+    reason: str = Field(description="The evidence, with its citation tags, e.g. '3 of the matching commits [Commit1].'")
+
+
 class AnswerResult(BaseModel):
     """The final answer to a question, with its citations checked.
 
@@ -74,6 +87,10 @@ class AnswerResult(BaseModel):
     invalid_tags: list[str] = Field(
         default_factory=list,
         description="Tags cited in the text that were not in the context, in order of first appearance.",
+    )
+    people: list[PersonReason] = Field(
+        default_factory=list,
+        description='The "Why these people" note, split off the end of the answer. Its tags are checked with the rest.',
     )
     nodes: list[PathNode] = Field(default_factory=list, description="Graph-explorer path the LLM saw (from context assembly).")
     edges: list[PathEdge] = Field(default_factory=list)

@@ -70,6 +70,61 @@ export interface ChatResponse {
   omitted: Record<string, number>;
   /** A follow-up rewritten to stand on its own, as the answer read it; null or missing when answered as asked. */
   understood_as?: string | null;
+  /** Every lookup made for the question. Missing on answers saved before it existed. */
+  evidence?: Evidence;
+}
+
+// --- Evidence pack (backend/app/llm/evidence.py) -------------------------------------------
+
+/** How the question was looked up. */
+export type Route =
+  | "topical" // a topic: search commits and pull requests by meaning
+  | "structural" // names a person or component: look them up in the graph
+  | "query" // counts, ranks, compares or asks what-if: a read-only query written for it
+  | "unsupported"; // not about the repository: refused
+
+/** One retrieval call made for the question: a tool from backend/app/llm/agent_tools.py. */
+export interface ToolCall {
+  /** search_commits_by_topic, search_prs_by_topic, get_experts_for_component,
+   *  get_component_contributors, get_contributor_activity or run_cypher. */
+  tool: string;
+  /** Why the call was made, in one short sentence. */
+  reason: string;
+  /** The pipeline step that made it, as in ProgressStep.step, e.g. "retrieve_topical". */
+  step: string;
+  /** The arguments it was called with. Never holds keys, passwords or connection settings. */
+  inputs: Record<string, unknown>;
+  /** How many results came back. */
+  result_count: number;
+  /** IDs of everything returned (commit SHAs, contributor_ids, component_keys, pr_keys, file_keys;
+   *  query rows as "row 1", "row 2", ...), so every citation can be traced to the call that produced it. */
+  returned_ids: string[];
+  duration_ms: number;
+  /** Why the call failed, e.g. "syntax: Invalid input 'RETRUN'"; null if it didn't. */
+  error: string | null;
+}
+
+/** One line of the answer's "Why these people" note. */
+export interface PersonReason {
+  name: string;
+  /** From the line's [Contributor] tag, if it has one. */
+  contributor_id: string | null;
+  /** The evidence, with citation tags like the answer's, e.g. "3 of the matching commits [Commit1]." */
+  reason: string;
+}
+
+export interface Evidence {
+  route: Route;
+  /** The classifier's one-sentence reason for the route. */
+  route_reason: string | null;
+  /** In the order they were made. Empty when nothing was looked up. */
+  tool_calls: ToolCall[];
+  /** Why nothing was looked up, when tool_calls is empty. */
+  empty_reason: string | null;
+  /** Tags the answer cites that no lookup returned. Empty when every citation traces to a call. */
+  untraced: string[];
+  /** The answer's "Why these people" note, split off the answer: each person it names, tied to cited facts. */
+  people: PersonReason[];
 }
 
 // Live progress from POST /chat/stream (backend/app/llm/progress.py): one JSON object per line.
@@ -88,7 +143,9 @@ export interface ProgressStep {
 export type ProgressEvent =
   /** `next`: the step now running, shown as in progress; null when nothing is left. */
   | { type: "start"; next: string }
-  | ({ type: "step"; next: string | null } & ProgressStep)
+  /** `lookups`: the step's own lookups; `reason`: why the question took its route (classify only).
+   *  Both let the chat show them while the answer streams in, before `evidence` arrives with it. */
+  | ({ type: "step"; next: string | null; lookups?: ToolCall[]; reason?: string } & ProgressStep)
   /** A follow-up rewritten to stand on its own, as the answer will read it (ChatResponse.understood_as). */
   | { type: "understood"; question: string }
   /** The tags the answer may cite, sent once before its text starts. */

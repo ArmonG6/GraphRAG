@@ -1,7 +1,9 @@
 """Answer a question from the assembled context: the prompt and the citation check.
 
 Structure: system rules ending with one worked example (made-up context, question
-and ideal tagged answer), then the real context and question. The example is part
+and ideal tagged answer), then the real context and question. An answer that names
+people ends with a "Why these people" note, which is split off into AnswerResult.people;
+its tags are checked with the rest of the answer. The example is part
 of the system message, not earlier chat turns, so the model never takes it for an
 answer it already gave. The context is filled in as a template value, so braces
 inside it (e.g. JSON query rows) are passed through literally.
@@ -15,7 +17,7 @@ from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.llm.context_assembly import TAG_PREFIX, AssembledContext, Citation
-from app.llm.llm_output_schemas import AnswerResult
+from app.llm.llm_output_schemas import AnswerResult, PersonReason
 
 log = logging.getLogger(__name__)
 
@@ -46,10 +48,12 @@ row's tag, e.g. [Row1].
 and that it found none, e.g. "No component lists mehdy as an expert." An empty result \
 only rules out what the query looked for, so claim nothing more, and don't remark on \
 having nothing to cite.
+- Don't mention the query's LIMIT or how many rows it was allowed to return.
 - Never mention internal IDs (contributor_id, component_key, "github:123") or graph \
 terms such as relationship names (REVIEWED, EXPERT_IN). Say what they mean in words.
 - The Notes section at the top of the context has no tags. Say what a note tells \
-you in words; never write [Notes] or cite a section name.
+you in words, without mentioning the notes themselves ("Preslav is Pres Mihaylov", not \
+"matched in the notes"); never write [Notes] or cite a section name.
 - Describe what people did and how their activity compares. Never judge or rank \
 their worth, skill or performance. Saying someone has the highest expertise \
 score is fine.
@@ -57,6 +61,12 @@ score is fine.
 - Refer to people by name. Do not assume anyone's pronouns or gender.
 - Be concise: a few sentences or a short list. Name people, components and files \
 in words and add the tags, rather than writing tags alone.
+- If the answer names any people, end it with a "Why these people:" line, then one \
+line per person it names: "- Name [ContributorN]: " and the concrete evidence for them \
+from the context, with tags: how many of the matching commits they made and how recent \
+they are, their reviews, their expertise score. Use the person's [Contributor] tag when \
+the context has one. Only cited facts; describe activity, never skill or worth. Leave \
+the note out when the answer names no one.
 - Tags are numbered afresh for each question: a tag means only what the context \
 in the latest message says. Never mention the example below or compare tags with it."""
 
@@ -78,7 +88,11 @@ EXAMPLE_ANSWER = (
     "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score "
     "on the cache component [Component1] (0.92) and the commit that added the in-memory LRU "
     "cache in cache/lru.py [Commit1] [File1]. Sam Lee [Contributor2] also knows it from "
-    "reviewing cache changes (2 reviews, no commits)."
+    "reviewing cache changes (2 reviews, no commits).\n\n"
+    "Why these people:\n"
+    "- Ada Park [Contributor1]: expertise score 0.92 on cache from 3 commits, last active "
+    "2026-09-02 [Contributor1]; wrote the matching commit that added the LRU cache [Commit1].\n"
+    "- Sam Lee [Contributor2]: 2 reviews on cache and no commits, last active 2026-08-11 [Contributor2]."
 )
 
 EXAMPLE_BLOCK = f"""\
@@ -138,6 +152,56 @@ def check_citations(text: str, citations: dict[str, Citation]) -> tuple[list[Cit
     return list(valid.values()), list(invalid)
 
 
+# --- "Why these people" ----------------------------------------------------------------
+
+# The note's heading, as the model may write it: "Why these people:", "**Why these people**",
+# "### Why these people". Anything after it on the same line is the note's first line.
+_PEOPLE_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?[ \t]*why these people[ \t]*:?[ \t]*(?:\*\*|__)?[ \t]*:?[ \t]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+# "Ada Park [Contributor1]: evidence..." (tags and bold optional; a dash may stand for the colon).
+_PERSON_LINE = re.compile(r"^\**(?P<name>[^\[\]:*]+?)\**\s*(?P<tags>(?:\[[^\]]+\]\s*)*)\s*(?::|\s[-\u2013\u2014]\s)\s*(?P<reason>.+)$")
+
+
+def split_people_note(text: str, citations: dict[str, Citation]) -> tuple[str, list[PersonReason]]:
+    """Split the "Why these people" note off the end of an answer.
+
+    Returns (the answer without the note, one PersonReason per person line). A person's
+    contributor_id comes from a valid [Contributor] tag in their line. Without a note, or
+    with one that has no lines, the text comes back unchanged and the list is empty.
+    """
+    heading = _PEOPLE_HEADING.search(text)
+    if heading is None:
+        return text, []
+    entries: list[str] = []
+    for line in text[heading.end():].splitlines():
+        if not line.strip():
+            continue
+        if _BULLET.match(line) or not entries:
+            entries.append(_BULLET.sub("", line).strip())
+        else:
+            entries[-1] += " " + line.strip()  # a line wrapped onto the next
+    people = [_person(entry, citations) for entry in entries]
+    if not people:
+        return text, []
+    return text[:heading.start()].rstrip(), people
+
+
+def _person(entry: str, citations: dict[str, Citation]) -> PersonReason:
+    match = _PERSON_LINE.match(entry)
+    if match is None:
+        return PersonReason(name="", reason=entry)
+    tagged, _ = check_citations(match.group("tags"), citations)
+    contributor = next((c.ref_id for c in tagged if c.kind == "contributor"), None)
+    reason = match.group("reason").strip()
+    if contributor is None:  # keep tags that name no person (e.g. a query row), unless the reason has them
+        missing = [tag for tag in re.findall(r"\[[^\]]+\]", match.group("tags")) if tag not in reason]
+        reason = " ".join([reason, *missing])
+    return PersonReason(name=match.group("name").strip(), contributor_id=contributor, reason=reason)
+
+
 # --- Answer generation ----------------------------------------------------------------
 
 # "[Notes]" (or "[Note]") written as if the Notes section were a fact to cite. It is no tag, so
@@ -154,7 +218,9 @@ def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel
       ran and found no rows: finding nothing is then the answer ("no component lists
       mehdy as an expert"), and the LLM says so from the query it can read in the context.
     - LLM failure or empty reply: logged; returns FAILED_ANSWER.
-    - Otherwise: the LLM's answer with valid citations and any invalid (made-up) tags.
+    - Otherwise: the LLM's answer with valid citations and any invalid (made-up) tags,
+      its "Why these people" note split off into `people`. The citation check covers the
+      note too, so a tag the note makes up is flagged like one in the answer.
     The graph-explorer path from context assembly is always passed through.
     """
     path = {"nodes": context.nodes, "edges": context.edges}
@@ -171,7 +237,8 @@ def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel
         return AnswerResult(text=FAILED_ANSWER, **path)
 
     text = _SECTION_CITATION.sub("", text)  # a safety net for the rule above: notes have no tag
-    valid, invalid = check_citations(text, context.citations)
+    valid, invalid = check_citations(text, context.citations)  # answer and note together
     if invalid:
         log.warning("Answer cited tags that are not in the context: %s", ", ".join(invalid))
-    return AnswerResult(text=text, citations=valid, invalid_tags=invalid, **path)
+    text, people = split_people_note(text, context.citations)
+    return AnswerResult(text=text, citations=valid, invalid_tags=invalid, people=people, **path)
