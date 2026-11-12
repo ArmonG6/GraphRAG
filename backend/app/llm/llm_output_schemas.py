@@ -52,7 +52,8 @@ class QueryPlan(BaseModel):
     ))
     component: str | None = Field(default=None, description=(
         "Component (top-level folder) named in the question, e.g. 'cache' or 'api'. "
-        "Null if none is named. A concept like 'caching logic' is a topic, not a component."
+        "Null if none is named. A concept like 'caching logic' is a topic, not a component, and a single file "
+        "('the README', 'src/server.go') is not a component either."
     ))
     person: str | None = Field(default=None, description=(
         "Person named in the question, as written (name or GitHub login). Null if no person is named."

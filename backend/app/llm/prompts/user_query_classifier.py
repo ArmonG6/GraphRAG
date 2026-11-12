@@ -38,6 +38,9 @@ found by searching commit and pull request descriptions.
 - A concept such as "caching logic" is a topic. A named part of the code is a component: \
 "the cache component", "the cache folder", "the storage subsystem", "the api module", \
 "the auth package" or "the utils directory". Put just its name in component ("storage").
+- A single file, such as "the README", "the Makefile" or "src/server.go", is not a \
+component. A question about who changed, wrote or knows one file is a query: leave \
+component empty.
 - unsupported: anything not about this repository's contributors, code or history, \
 including requests to write code, general knowledge, and opinions.
 - Never judge or rank people's worth, skill or performance. Such questions are unsupported.
@@ -57,6 +60,8 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(reason="Names the storage subsystem, a part of the code, so look up who knows it.", type="structural", component="storage")),
     ("Who maintains the api module?",
      QueryPlan(reason="Asks who maintains a named module, so look up its experts and contributors.", type="structural", component="api")),
+    ("Who has changed the cache component since June?",
+     QueryPlan(reason="Asks who changed a named component in a period, so look up its contributors then.", type="structural", component="cache", time_range="since June")),
     # query
     ("Which components does only one person understand?",
      QueryPlan(reason="Asks which components have just one expert, which takes counting across the graph, so write a query.", type="query")),
@@ -66,6 +71,8 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(reason="A what-if about Ada leaving, which takes comparing each component's experts, so write a query.", type="query", person="Ada")),
     ("Who reviewed the most pull requests last year?",
      QueryPlan(reason="Asks for a ranking of reviewers, so write a query.", type="query", time_range="last year")),
+    ("Who has changed the README since June?",
+     QueryPlan(reason="Asks who changed one file, not a component, which takes matching its path, so write a query.", type="query", time_range="since June")),
     # topical
     ("Who knows the caching logic?",
      QueryPlan(reason="Asks who knows a concept, so search commit and pull request summaries for it by meaning.", type="topical", topic_text="caching logic")),

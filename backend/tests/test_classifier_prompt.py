@@ -66,6 +66,15 @@ def test_subsystems_modules_and_packages_are_components():
     assert all(word in system for word in ("subsystem", "module", "package", "directory"))
 
 
+def test_a_question_about_one_file_is_a_query():
+    # A file is not a component: "the README" matches no folder, and a search by meaning can't
+    # find who changed a file. A written query matches its path.
+    plans = {question: plan for question, plan in EXAMPLES}
+    plan = plans["Who has changed the README since June?"]
+    assert (plan.type, plan.component, plan.time_range) == ("query", None, "since June")
+    assert "A single file" in _render()[0].content
+
+
 def test_lookup_versus_query_boundary_is_taught():
     plans = {question: plan.model_copy(update={"reason": None}) for question, plan in EXAMPLES}
     assert plans["What is @samlee an expert in?"].type == "structural"
