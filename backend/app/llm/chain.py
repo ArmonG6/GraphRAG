@@ -41,9 +41,11 @@ from app.llm.prompts.cypher_writer import write_cypher
 from app.llm.prompts.followup_rewriter import Turn, rewrite_followup
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
+from app.llm.time_window import TimeWindow, parse_time_range
 from retrieval import traversal, vector_search
 from retrieval.components import changes_with_everything
 from retrieval.cypher_runner import run_cypher
+from retrieval.period import within
 from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit, QueryResult
 
 log = logging.getLogger(__name__)
@@ -65,6 +67,10 @@ NOT_RETRIED = ("connection", "internal")
 # Topical questions: look up experts for this many of the components the search hits touched most.
 TOPICAL_EXPERT_COMPONENTS = 2
 
+# A topic search inside a time limit that finds nothing: show this many of the latest matches
+# from outside it, so the answer can say when the topic was last worked on.
+EARLIER_HITS = 3
+
 # Search hits listed in the step log; the rest are counted.
 HITS_LOGGED = 5
 
@@ -84,6 +90,8 @@ class PipelineState(TypedDict, total=False):
     contributors: list[ContributorRow]      # set by retrieval
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
+    earlier_commit_hits: list[CommitHit]    # set by retrieval: latest matches from outside a time limit that had none
+    period: str                             # set by retrieval: the dates a time limit kept to, "2026-05-12 to today"
     cypher: QueryResult                     # set by retrieval (questions that need their own query)
     tool_calls: Annotated[list[ToolCall], operator.add]  # set by retrieval: each step's lookups, added up
     notes: list[str]                        # caveats for the LLM, e.g. a time limit that could not be applied
@@ -94,13 +102,19 @@ class PipelineState(TypedDict, total=False):
 # --- Retrieval routes -----------------------------------------------------------------
 
 def _time_notes(plan: QueryPlan) -> list[str]:
-    """Retrieval cannot filter by date yet, so say so instead of silently ignoring it."""
+    """A time limit that isn't applied: say so instead of silently ignoring it."""
     if not plan.time_range:
         return []
     return [f'The time limit "{plan.time_range}" could not be applied; results cover all history.']
 
 
-def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None) -> PipelineState:
+def time_window(plan: QueryPlan, today: date | None = None) -> TimeWindow | None:
+    """The dates the plan's time limit covers, counted from today; None without one, or if it can't be read."""
+    return parse_time_range(plan.time_range, today or date.today())
+
+
+def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
+                        today: date | None = None) -> PipelineState:
     """Follow graph relationships from the person and/or component the question names.
 
     Callers only route here when the plan names at least one of them. The repo
@@ -123,9 +137,10 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None) -> Pi
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
-        found = retrieve_topical(topical, calls, search_reason=(
+        found = retrieve_topical(topical, calls, today=today, search_reason=(
             f'No component is called "{plan.component}", so search commit summaries for it instead.'))
-        notes = update["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
+        # The search kept to the time limit, so its notes replace this route's "couldn't be applied".
+        notes = found["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
         return {**update, **found, "notes": notes, "plan": topical}
     name = _component_name(key)
     update["experts"] = calls.run(
@@ -155,30 +170,55 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
 
 
 def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
-                     search_reason: str | None = None) -> PipelineState:
+                     search_reason: str | None = None, today: date | None = None) -> PipelineState:
     """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
 
     Search finds what the question is about; the expertise scores come from each
     component's whole history, not only from the matching commits. Every lookup is
     recorded in `calls` and returned as "tool_calls", for the evidence pack; `search_reason`
     replaces the commit search's usual reason, when another step searches instead.
+
+    A time limit keeps both searches to its dates (counted from `today`, the real date by
+    default). If nothing in that period matches, one more search over all history finds the
+    latest matching commits, returned as "earlier_commit_hits", so the answer can say when the
+    topic was last worked on. A time limit that can't be read is noted, and the search covers
+    all history.
     """
     calls = calls or ToolCallLog("retrieve_topical")
     topic = plan.topic_text or ""
-    notes = _time_notes(plan)
+    window = time_window(plan, today)
+    notes = [] if window else _time_notes(plan)
+    if window:
+        log.info('   time limit "%s": %s', window.phrase, window.describe())
     component = traversal.resolve_component_key(plan.component, plan.repo) if plan.component else None
     if plan.component and component is None:
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
     scope = {"topic": topic, "repo": plan.repo, "component": component}
+    dates = {"since": window.since, "until": window.until} if window else {}
+    during = f" from {window.describe()}" if window else ""
     commit_hits = calls.run(
-        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
-        reason=search_reason or f'Find the commits whose summaries are closest in meaning to "{topic}".')
+        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope, **dates,
+        reason=search_reason or f'Find the commits{during} whose summaries are closest in meaning to "{topic}".')
     pr_hits = calls.run(
-        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope,
-        reason=f'Find pull requests about "{topic}", which also show who reviewed the work.')
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope, **dates,
+        reason=f'Find pull requests{during} about "{topic}", which also show who reviewed the work.')
+    earlier: list[CommitHit] = []
+    if window:
+        notes.append(f'Time limit "{window.phrase}": the commit and pull request searches only covered '
+                     f"{window.describe()}. Expert scores cover each person's whole history.")
+        if not commit_hits and not pr_hits:
+            latest = calls.run(
+                "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
+                reason=f'Nothing from {window.describe()} matched "{topic}", so find the latest matching work '
+                       "from any time.")
+            earlier = sorted((hit for hit in latest if not within(hit.committed_at, window.since, window.until)),
+                             key=lambda hit: hit.committed_at, reverse=True)[:EARLIER_HITS]
+            if earlier:
+                notes.append(f"Nothing matching the topic is from {window.describe()}; the latest matches from "
+                             "outside the time limit are listed separately. Say so before mentioning them.")
     experts: list[ExpertRow] = []
-    for rank, key in enumerate(top_components(commit_hits, pr_hits, TOPICAL_EXPERT_COMPONENTS)):
+    for rank, key in enumerate(top_components(commit_hits or earlier, pr_hits, TOPICAL_EXPERT_COMPONENTS)):
         experts += calls.run(
             "get_experts_for_component", traversal.get_experts_for_component, component=key,
             reason=f"The matches touched {_component_name(key)} {'most' if rank == 0 else 'next most'}, "
@@ -190,6 +230,10 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         "notes": notes,
         "tool_calls": calls.calls,
     }
+    if window:
+        update["period"] = window.describe()
+    if earlier:
+        update["earlier_commit_hits"] = earlier
     if plan.person:
         update["profile"] = calls.run(
             "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
@@ -295,12 +339,18 @@ def _log_found(update: PipelineState, seconds: float) -> None:
              if key in update]
     if "profile" in update:
         found.append("a profile" if update["profile"] else "no profile")
+    if update.get("earlier_commit_hits"):
+        n = len(update["earlier_commit_hits"])
+        found.append(f"{n} earlier match" if n == 1 else f"{n} earlier matches")
     log.info("   found %s (%.1fs)", ", ".join(found), seconds)
     hits = update.get("commit_hits", [])
     for hit in hits[:HITS_LOGGED]:
         log.info("     %.2f  %s  %s  (%s)", hit.similarity, hit.sha[:7], _first_line(hit.message), hit.author.display_name)
     if len(hits) > HITS_LOGGED:
         log.info("     ... and %d more", len(hits) - HITS_LOGGED)
+    for hit in update.get("earlier_commit_hits", []):
+        log.info("     earlier: %s  %s  %s  (%s)", hit.committed_at.date(), hit.sha[:7], _first_line(hit.message),
+                 hit.author.display_name)
     experts_by_component: dict[str, list[ExpertRow]] = {}
     for row in update.get("experts", []):
         experts_by_component.setdefault(row.component_key, []).append(row)
@@ -388,6 +438,8 @@ def build_pipeline(llm: BaseChatModel):
             commit_hits=state.get("commit_hits", []),
             cypher=state.get("cypher"),
             notes=state.get("notes", []),
+            period=state.get("period"),
+            earlier_commit_hits=state.get("earlier_commit_hits", []),
         )
         omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
         log.info("3. Context for the LLM: %s characters, %s, graph of %s and %s%s",

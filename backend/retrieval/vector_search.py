@@ -10,10 +10,12 @@ Signatures and return models are the same either way.
 """
 
 import re
+from datetime import date
 
 from retrieval import neo4j_search, stub_data
 from retrieval.backend import use_neo4j
 from retrieval.models import CommitHit, PullRequestHit
+from retrieval.period import within
 from retrieval.traversal import resolve_component_key
 
 _STOPWORDS = {"the", "and", "for", "with", "who", "what", "which", "how", "does", "logic", "code", "about", "from", "into"}
@@ -40,7 +42,8 @@ def _scope(repo: str | None, component: str | None) -> tuple[bool, str | None]:
 
 
 def search_commits_by_topic(
-    topic: str, repo: str | None = None, component: str | None = None, limit: int = 10
+    topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
+    since: date | None = None, until: date | None = None,
 ) -> list[CommitHit]:
     """Find commits whose changes are about a topic, by meaning rather than exact words.
 
@@ -56,19 +59,25 @@ def search_commits_by_topic(
         repo: Restrict to one repository ("owner/repo").
         component: Restrict to one component ("cache" or "owner/repo:cache").
         limit: Maximum hits to return.
+        since: Only commits from this date on (YYYY-MM-DD), for a time limit in the question.
+        until: Only commits before this date (YYYY-MM-DD); the date itself is not included.
 
     Returns:
         CommitHits, most similar first. Empty if nothing matches or the
-        component is unknown.
+        component is unknown. With a time limit, only commits from that period
+        that clearly match the topic.
 
     Real version: with RETRIEVAL_BACKEND=neo4j, embed `topic`, search the
     commit_embedding vector index, skip merge commits, then follow MODIFIES to the
-    files and their top-level folders (components). See retrieval/neo4j_search.py.
+    files and their top-level folders (components). With a time limit, score every
+    commit directly and keep those in the period above a bar set by the topic.
+    See retrieval/neo4j_search.py.
     """
     if use_neo4j():
         if component:  # "the issue tracker subsystem" -> its component key, as the expert lookups do
             component = resolve_component_key(component, repo) or component
-        return neo4j_search.search_commits(topic, repo=repo, component=component, limit=limit)
+        return neo4j_search.search_commits(topic, repo=repo, component=component, limit=limit,
+                                           since=since, until=until)
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
@@ -79,6 +88,8 @@ def search_commits_by_topic(
             continue
         if component_key and component_key not in c.component_keys:
             continue
+        if not within(c.committed_at, since, until):
+            continue
         score = _similarity(topic_terms, c.message, c.summary)
         if score > 0:
             hits.append(CommitHit(**c.model_dump(), similarity=score))
@@ -87,7 +98,8 @@ def search_commits_by_topic(
 
 
 def search_prs_by_topic(
-    topic: str, repo: str | None = None, component: str | None = None, limit: int = 10
+    topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
+    since: date | None = None, until: date | None = None,
 ) -> list[PullRequestHit]:
     """Find pull requests about a topic, including who reviewed them.
 
@@ -101,6 +113,8 @@ def search_prs_by_topic(
         repo: Restrict to one repository ("owner/repo").
         component: Restrict to one component ("cache" or "owner/repo:cache").
         limit: Maximum hits to return.
+        since: Only pull requests opened from this date on (YYYY-MM-DD).
+        until: Only pull requests opened before this date (YYYY-MM-DD).
 
     Returns:
         PullRequestHits, most similar first. Empty if nothing matches or the
@@ -111,7 +125,7 @@ def search_prs_by_topic(
     RETRIEVAL_BACKEND=neo4j this returns no hits until pull requests are ingested.
     """
     if use_neo4j():
-        return []  # the team's graph has no PullRequest nodes yet
+        return []  # pull requests have no summaries or embeddings to search yet
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
@@ -121,6 +135,8 @@ def search_prs_by_topic(
         if repo and pr.repo != repo:
             continue
         if component_key and component_key not in pr.component_keys:
+            continue
+        if not within(pr.created_at, since, until):
             continue
         score = _similarity(topic_terms, pr.title, pr.summary)
         if score > 0:

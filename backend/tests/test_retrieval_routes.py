@@ -1,3 +1,5 @@
+from datetime import date
+
 from app.llm.chain import TOPICAL_EXPERT_COMPONENTS, retrieve_structural, retrieve_topical, top_components
 from app.llm.llm_output_schemas import QueryPlan
 from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic
@@ -74,10 +76,15 @@ def test_topic_with_no_hits_gives_no_experts():
 
 # --- Time range note ------------------------------------------------------------------------
 
-def test_time_range_adds_a_note_on_both_routes():
+def test_person_and_component_lookups_note_that_the_time_limit_was_not_applied():
     note = 'The time limit "last 3 months" could not be applied; results cover all history.'
     assert retrieve_structural(QueryPlan(type="structural", person="Ada", time_range="last 3 months"))["notes"] == [note]
-    assert retrieve_topical(QueryPlan(type="topical", topic_text="cache", time_range="last 3 months"))["notes"] == [note]
+
+
+def test_a_time_limit_the_topic_search_cannot_read_is_noted():
+    update = retrieve_topical(QueryPlan(type="topical", topic_text="cache", time_range="recently"))
+    assert update["notes"] == ['The time limit "recently" could not be applied; results cover all history.']
+    assert "period" not in update and update["commit_hits"]  # all history was searched
 
 
 def test_root_and_test_folders_only_count_for_experts_when_nothing_else_was_touched():
@@ -104,7 +111,7 @@ def test_a_component_question_about_a_non_component_is_searched_as_a_topic():
     assert update["commit_hits"] and update["experts"]
     assert "contributors" not in update
     assert update["notes"][-1] == 'No component is called "caching logic", so it was searched for as a topic.'
-    assert update["notes"][0].startswith('The time limit "this year"')
+    assert update["notes"][0].startswith('Time limit "this year": the commit and pull request searches only covered')
 
 
 def test_a_known_component_is_still_looked_up_directly():

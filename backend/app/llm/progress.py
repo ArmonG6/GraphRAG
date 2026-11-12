@@ -90,7 +90,12 @@ def _describe_found(update: PipelineState) -> str:
     if "profile" in update:
         profile = update["profile"]
         found.append(f"{profile.contributor.display_name}'s activity" if profile else "no matching person")
-    return "found " + _join(found) if found else "nothing to look up"
+    text = "found " + _join(found) if found else "nothing to look up"
+    if update.get("period"):  # a time limit: "from 2026-05-12 to today: found 2 commits, ..."
+        text = f"from {update['period']}: {text}"
+    if update.get("earlier_commit_hits"):
+        text += f", plus {_count(len(update['earlier_commit_hits']), 'earlier match', 'earlier matches')}"
+    return text
 
 
 def describe_step(node: str, update: PipelineState, state: PipelineState) -> tuple[str, str]:

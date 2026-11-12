@@ -12,6 +12,7 @@ the retrieval functions.
 
 import inspect
 import json
+from datetime import date
 from typing import Any, Callable
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -53,13 +54,17 @@ def _tool(func: Callable, wrapper: Callable, description: str | None = None) -> 
 
 # --- Wrappers (same arguments as the retrieval functions, with LLM-safe bounds) -------
 
-def _search_commits(topic: str, repo: str | None = None, component: str | None = None, limit: int = 10):
-    hits = vector_search.search_commits_by_topic(topic, repo=repo, component=component, limit=_clamp(limit))
+def _search_commits(topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
+                    since: date | None = None, until: date | None = None):
+    hits = vector_search.search_commits_by_topic(topic, repo=repo, component=component, limit=_clamp(limit),
+                                                 since=since, until=until)
     return _render(hits, f"No commits matched topic {topic!r}.")
 
 
-def _search_prs(topic: str, repo: str | None = None, component: str | None = None, limit: int = 10):
-    hits = vector_search.search_prs_by_topic(topic, repo=repo, component=component, limit=_clamp(limit))
+def _search_prs(topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
+                since: date | None = None, until: date | None = None):
+    hits = vector_search.search_prs_by_topic(topic, repo=repo, component=component, limit=_clamp(limit),
+                                             since=since, until=until)
     return _render(hits, f"No pull requests matched topic {topic!r}.")
 
 

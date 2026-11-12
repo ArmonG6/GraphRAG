@@ -247,12 +247,21 @@ def render_contributors_header(reg: TagRegistry, component_key: str, total: int 
     return f"## Contributors to {_component(reg, component_key)}{count}"
 
 
-def render_prs_header(topic: str | None) -> str:
-    return f"## Pull requests matching{_topic_suffix(topic)}"
+def _period_suffix(period: str | None) -> str:
+    return f" from {period}" if period else ""
 
 
-def render_commits_header(topic: str | None) -> str:
-    return f"## Commits matching{_topic_suffix(topic)}"
+def render_prs_header(topic: str | None, period: str | None = None) -> str:
+    return f"## Pull requests matching{_topic_suffix(topic)}{_period_suffix(period)}"
+
+
+def render_commits_header(topic: str | None, period: str | None = None) -> str:
+    return f"## Commits matching{_topic_suffix(topic)}{_period_suffix(period)}"
+
+
+def render_earlier_commits_header(topic: str | None) -> str:
+    """For the latest matches from outside the time limit, when nothing inside it matched."""
+    return f"## Latest commits matching{_topic_suffix(topic)}, from outside the time limit"
 
 
 def render_query_header(result: QueryResult) -> str:
@@ -383,7 +392,8 @@ def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
     return groups
 
 
-def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher) -> list[_Section]:
+def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher,
+              period=None, earlier_commit_hits=()) -> list[_Section]:
     """All sections in priority order: people first, raw query rows last."""
     sections: list[_Section] = []
     if profile:
@@ -395,9 +405,14 @@ def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cyphe
                                  lambda reg, k=key, n=len(rows): render_contributors_header(reg, k, n),
                                  rows, render_contributor))
     if pr_hits:
-        sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic), list(pr_hits), render_pr))
+        sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic, period),
+                                 list(pr_hits), render_pr))
     if commit_hits:
-        sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic), list(commit_hits), render_commit))
+        sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic, period),
+                                 list(commit_hits), render_commit))
+    if earlier_commit_hits:  # named "commits" too, so they appear in the graph like any matching commit
+        sections.append(_Section("commits", "commit", lambda reg: render_earlier_commits_header(topic),
+                                 list(earlier_commit_hits), render_commit))
     if cypher is not None:
         header = lambda reg: render_query_header(cypher)  # noqa: E731
         if not cypher.ok:
@@ -428,6 +443,8 @@ def assemble_context(
     commit_hits: Iterable[CommitHit] = (),
     cypher: QueryResult | None = None,
     notes: Iterable[str] = (),
+    period: str | None = None,
+    earlier_commit_hits: Iterable[CommitHit] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> AssembledContext:
     """Turn retrieval results into tagged text + citation table, within `max_chars`.
@@ -435,6 +452,10 @@ def assemble_context(
     `notes` are caveats for the LLM (e.g. a time limit that could not be
     applied). They come first, are never cut, carry no tags, and their space is
     set aside before the data is added. Notes alone do not count as data.
+
+    `period` ("2026-05-12 to today") names the time limit the searches kept to, in
+    their headings. `earlier_commit_hits` are the latest matches from outside it,
+    given when nothing inside it matched, under their own heading.
 
     Sections are filled in priority order (profile, experts, contributors, PRs,
     commits, query rows), items in the order given (callers pass most relevant
@@ -454,7 +475,8 @@ def assemble_context(
     def fits(candidate: list[list[str]], reserve: int = 0) -> bool:
         return len(_join(candidate)) + reserve <= data_budget
 
-    for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher):
+    for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher,
+                             period, list(earlier_commit_hits)):
         section_mark = reg.checkpoint()
         lines = [section.header(reg)]
         shown = 0
