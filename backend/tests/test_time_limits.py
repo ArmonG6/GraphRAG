@@ -242,3 +242,16 @@ def test_live_period_counts_match_the_stored_counts_when_given_no_dates(local_en
                                          since=None, until=None)
         assert (totals["commit_count"], totals["pr_count"], totals["review_count"]) == \
             (person["c"] or 0, person["pr"] or 0, person["r"] or 0), person["id"]
+
+
+# --- How the answer is told to use a time limit -------------------------------------------------
+
+def test_the_answer_prompt_teaches_periods_and_never_mentioning_the_context():
+    from app.llm.prompts.answer_generation import EXAMPLE_ANSWER, SYSTEM_PROMPT
+
+    rules = " ".join(SYSTEM_PROMPT.split())  # the prompt wraps its lines
+    assert "say the period in the answer" in rules and "answer for that period only" in rules
+    assert "Expertise scores and first and last active dates cover all history" in rules
+    assert "If nothing falls in the period, say so first" in rules
+    assert 'Never mention "the context"' in rules
+    assert "context" not in EXAMPLE_ANSWER.lower()  # the example it copies doesn't either

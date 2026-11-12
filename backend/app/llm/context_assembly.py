@@ -292,6 +292,8 @@ def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
         parts = [f"{_component(reg, r.component_key)} ({_count(r.commit_count, 'commit')}, "
                  f"{_count(r.review_count, 'PR review')})" for r in p.period_components]
         lines.append("  in the period worked on: " + (", ".join(parts) if parts else "nothing"))
+        if len(parts) > 1:  # so the answer doesn't add them up and find they exceed the totals
+            lines.append("  (a commit or pull request that changed several components counts once for each)")
     if p.top_components:
         parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f}, {_count(r.commit_count, 'commit')})"
                  for r in p.top_components]
