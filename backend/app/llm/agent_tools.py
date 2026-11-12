@@ -73,13 +73,13 @@ def _experts(component: str, limit: int = 5):
     return _render(rows, f"No experts found; component {component!r} may not exist.")
 
 
-def _contributors(component: str):
-    rows = traversal.get_component_contributors(component)
+def _contributors(component: str, since: date | None = None, until: date | None = None):
+    rows = traversal.get_component_contributors(component, since=since, until=until)
     return _render(rows, f"No contributors found; component {component!r} may not exist.")
 
 
-def _activity(name: str):
-    profile = traversal.get_contributor_activity(name)
+def _activity(name: str, since: date | None = None, until: date | None = None):
+    profile = traversal.get_contributor_activity(name, since=since, until=until)
     return _render(profile, f"No contributor matched {name!r}.")
 
 

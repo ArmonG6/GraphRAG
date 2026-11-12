@@ -1,18 +1,21 @@
-"""Time limits on topic searches: "Who worked on the cache since September?" (Route A).
+"""Time limits on topic searches (Route A) and person and component lookups (Route B).
 
 The made-up acme/shop repository (retrieval/stub_data.py) has three cache commits:
 fc8091d (3 Aug 2026), 270f7ff (10 Aug) and 097f9ba (2 Sep), and one cache pull request,
 #12 (3 Aug). "Today" is fixed at 11 Nov 2026, so the expected dates never change.
 """
 
+import os
 from datetime import date, datetime, timezone
 
-from app.llm.chain import build_pipeline, retrieve_topical
+import pytest
+
+from app.llm.chain import build_pipeline, retrieve_structural, retrieve_topical
 from app.llm.context_assembly import assemble_context
 from app.llm.llm_output_schemas import QueryPlan
 from app.llm.llm_provider import FakeChatModel
 from app.llm.progress import stream_question
-from retrieval import stub_data
+from retrieval import stub_data, traversal
 from retrieval.period import within
 from retrieval.vector_search import search_commits_by_topic, search_prs_by_topic
 
@@ -137,3 +140,105 @@ def test_the_live_progress_shows_the_period():
 def test_stub_commit_dates_are_what_these_tests_assume():
     dates = {c.sha[:7]: c.committed_at.date() for c in stub_data.COMMITS}
     assert (dates["fc8091d"], dates["270f7ff"], dates["097f9ba"]) == (date(2026, 8, 3), date(2026, 8, 10), date(2026, 9, 2))
+
+
+# --- Person and component lookups (Route B) ------------------------------------------------------
+
+def _lookup(time_range: str | None, *, person: str | None = None, component: str | None = None) -> dict:
+    return retrieve_structural(QueryPlan(type="structural", person=person, component=component,
+                                         time_range=time_range), today=TODAY)
+
+
+def _people(rows) -> list[tuple[str, int, int]]:
+    return [(r.contributor.display_name, r.commit_count, r.review_count) for r in rows]
+
+
+def test_a_component_lookup_counts_only_the_period():
+    update = _lookup("since September", component="cache")
+    assert _people(update["contributors"]) == [("Ada Park", 1, 0)]          # 097f9ba on 2 Sep
+    assert update["contributors"][0].last_active.date() == date(2026, 9, 2)
+    assert update["experts"] == traversal.get_experts_for_component("cache")  # scores stay all-history
+    assert update["period"] == "2026-09-01 to today"
+    assert update["notes"] == ['Time limit "since September": activity counts cover 2026-09-01 to today. '
+                               "Expert scores and first and last active dates cover all history."]
+    experts, contributors = update["tool_calls"]
+    assert "since" not in experts.inputs and contributors.inputs["since"] == date(2026, 9, 1)
+    assert contributors.reason == "Find everyone who has worked on cache from 2026-09-01 to today, not only its experts."
+
+
+def test_a_component_nobody_touched_in_the_period_says_so():
+    update = _lookup("in July 2026", component="cache")
+    assert update["contributors"] == [] and update["experts"]  # experts still say who knows it, and when they last worked on it
+    assert update["notes"][-1] == ("Nobody changed or reviewed cache in 2026-07-01 to 2026-07-31; the experts' last "
+                                   "active dates show when it was last worked on.")
+
+
+def test_reviews_count_once_per_pull_request_dated_by_the_latest():
+    # Sam Lee reviewed Ada's cache pull request #12 twice, on 6 and 11 August.
+    assert _people(traversal.get_component_contributors("cache", since=date(2026, 8, 1), until=date(2026, 9, 1))) == [
+        ("Ada Park", 2, 0), ("Sam Lee", 0, 1)]
+    after_first = traversal.get_component_contributors("cache", since=date(2026, 8, 8), until=date(2026, 9, 1))
+    assert ("Sam Lee", 0, 1) in _people(after_first)                        # the latest review, 11 Aug, is inside
+    before_latest = traversal.get_component_contributors("cache", since=date(2026, 8, 1), until=date(2026, 8, 8))
+    assert all(name != "Sam Lee" for name, _, _ in _people(before_latest))  # dated 11 Aug, so outside
+
+
+def test_a_person_lookup_counts_only_the_period():
+    update = _lookup("since September", person="Ada")
+    profile = update["profile"]
+    assert (profile.commit_count, profile.pr_count, profile.review_count) == (1, 0, 0)
+    assert [c.sha[:7] for c in profile.recent_commits] == ["097f9ba"]
+    assert {r.component_key for r in profile.period_components} == {"acme/shop:api", "acme/shop:cache"}
+    assert profile.first_active.date() == date(2026, 8, 3)                  # still all history
+    assert profile.top_components                                            # expertise still all history
+    assert update["tool_calls"][0].inputs == {"name": "Ada", "since": date(2026, 9, 1)}
+
+
+def test_a_person_with_nothing_in_the_period():
+    profile = _lookup("in July 2026", person="Ada")["profile"]
+    assert (profile.commit_count, profile.pr_count, profile.review_count) == (0, 0, 0)
+    assert profile.period_components == [] and profile.recent_commits == []
+    assert profile.last_active.date() == date(2026, 9, 2)                    # so the answer can say when instead
+
+
+def test_the_answer_llm_reads_which_counts_are_the_periods():
+    update = _lookup("since September", person="Ada", component="cache")
+    context = assemble_context(profile=update["profile"], experts=update["experts"],
+                               contributors=update["contributors"], period=update["period"])
+    text = context.text
+    assert "## Contributor profile (counts and recent commits from 2026-09-01 to today; expertise and active dates from all history)" in text
+    assert "(all history) · in the period: 1 commit · 0 PRs · 0 PR reviews" in text
+    assert "  in the period worked on: " in text and "  expert in (all history): " in text
+    assert "(scores, counts and last active dates from all history)" in text
+    assert "from 2026-09-01 to today (1 contributor in total)" in text
+
+
+def test_without_a_time_limit_lookups_are_unchanged():
+    update = _lookup(None, person="Ada", component="cache")
+    assert update["profile"].period_components is None and "period" not in update and update["notes"] == []
+    assert update["contributors"] == traversal.get_component_contributors("cache")
+    text = assemble_context(profile=update["profile"], contributors=update["contributors"]).text
+    assert "## Contributor profile\n" in text and "all history" not in text
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1", reason="needs Neo4j with todocheck data; set RUN_NEO4J_TESTS=1")
+def test_live_period_counts_match_the_stored_counts_when_given_no_dates(local_env):
+    # The period queries count the way ingestion/expertise.py does: with no dates they must give
+    # exactly the stored all-history counts, for every person and component, and every person's totals.
+    from retrieval import neo4j_traversal
+    from retrieval.backend import get_graph_driver
+
+    driver = get_graph_driver()
+    stored = {(r["id"], r["key"]): (r["c"], r["l"], r["r"]) for r in neo4j_traversal._read(driver, """
+        MATCH (p:Contributor)-[e:CONTRIBUTED_TO]->(c:Component)
+        RETURN p.contributor_id AS id, c.component_key AS key, e.commit_count AS c, e.lines_changed AS l, e.review_count AS r""")}
+    counted = {(r["contributor_id"], r["key"]): (r["commit_count"], r["lines_changed"], r["review_count"])
+               for r in neo4j_traversal._read(driver, neo4j_traversal.ACTIVITY_IN_PERIOD,
+                                              key=None, id=None, since=None, until=None)}
+    assert counted == stored
+    for person in neo4j_traversal._read(driver, "MATCH (p:Contributor) RETURN p.contributor_id AS id, "
+                                                "p.commit_count AS c, p.pr_count AS pr, p.review_count AS r"):
+        [totals] = neo4j_traversal._read(driver, neo4j_traversal.PERSON_TOTALS_IN_PERIOD, id=person["id"],
+                                         since=None, until=None)
+        assert (totals["commit_count"], totals["pr_count"], totals["review_count"]) == \
+            (person["c"] or 0, person["pr"] or 0, person["r"] or 0), person["id"]

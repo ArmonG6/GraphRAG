@@ -76,9 +76,11 @@ def test_topic_with_no_hits_gives_no_experts():
 
 # --- Time range note ------------------------------------------------------------------------
 
-def test_person_and_component_lookups_note_that_the_time_limit_was_not_applied():
-    note = 'The time limit "last 3 months" could not be applied; results cover all history.'
-    assert retrieve_structural(QueryPlan(type="structural", person="Ada", time_range="last 3 months"))["notes"] == [note]
+def test_a_time_limit_the_lookups_cannot_read_is_noted():
+    note = 'The time limit "recently" could not be applied; results cover all history.'
+    update = retrieve_structural(QueryPlan(type="structural", person="Ada", component="cache", time_range="recently"))
+    assert update["notes"] == [note] and "period" not in update
+    assert update["profile"].period_components is None  # all history
 
 
 def test_a_time_limit_the_topic_search_cannot_read_is_noted():

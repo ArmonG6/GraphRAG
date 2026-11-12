@@ -202,8 +202,10 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
     monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
                         lambda component, repo=None: f"{REPO}:cache" if component == "the cache module" else None)
     monkeypatch.setattr(neo4j_traversal, "get_experts_for_component", lambda component, limit=5: ["expert", component, limit])
-    monkeypatch.setattr(neo4j_traversal, "get_component_contributors", lambda component: ["contributor", component])
-    monkeypatch.setattr(neo4j_traversal, "get_contributor_activity", lambda name: ["profile", name])
+    monkeypatch.setattr(neo4j_traversal, "get_component_contributors",
+                        lambda component, since=None, until=None: ["contributor", component, since, until])
+    monkeypatch.setattr(neo4j_traversal, "get_contributor_activity",
+                        lambda name, since=None, until=None: ["profile", name, since, until])
 
     # the search's component filter is matched like the lookups ("the cache module" -> its key)
     assert vector_search.search_commits_by_topic("caching", component="the cache module", limit=3) == []
@@ -213,8 +215,11 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
                      ("caching", None, None, 10, date(2026, 5, 1), date(2026, 6, 1))]  # the time limit reaches Neo4j
     assert vector_search.search_prs_by_topic("caching") == []  # pull requests aren't in the graph yet
     assert traversal.get_experts_for_component("cache") == ["expert", "cache", 5]
-    assert traversal.get_component_contributors("cache") == ["contributor", "cache"]
-    assert traversal.get_contributor_activity("ada") == ["profile", "ada"]
+    assert traversal.get_component_contributors("cache") == ["contributor", "cache", None, None]
+    assert traversal.get_contributor_activity("ada") == ["profile", "ada", None, None]
+    # a time limit reaches the Neo4j lookups
+    assert traversal.get_component_contributors("cache", since=date(2026, 1, 1)) == ["contributor", "cache", date(2026, 1, 1), None]
+    assert traversal.get_contributor_activity("ada", until=date(2026, 1, 1)) == ["profile", "ada", None, date(2026, 1, 1)]
 
 
 def test_unknown_backend_is_rejected(monkeypatch):

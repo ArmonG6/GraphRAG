@@ -87,7 +87,7 @@ def test_time_range_note_reaches_the_answer_llm():
         "Ada Park [Contributor1] worked on the cache.",
     )
     sent_to_answer_llm = llm.received[1][-1].content
-    assert 'The time limit "last 3 months" could not be applied' in sent_to_answer_llm
+    assert 'Time limit "last 3 months": activity counts cover' in sent_to_answer_llm
     assert final["answer"].grounded
 
 

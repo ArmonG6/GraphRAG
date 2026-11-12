@@ -124,13 +124,26 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     authmanager) is searched for as a topic instead, so the question still gets an answer.
     The returned plan is then the topical one, so the answer is written from search results.
     Every lookup is recorded in `calls` and returned as "tool_calls", for the evidence pack.
+
+    A time limit (counted from `today`, the real date by default) limits a person's counts and
+    recent commits, and a component's contributors, to its dates. Expertise scores and first
+    and last active dates still cover all history, so the answer can say when someone last
+    worked on something that nobody touched in the period.
     """
     calls = calls or ToolCallLog("retrieve_structural")
-    update: PipelineState = {"notes": _time_notes(plan), "tool_calls": calls.calls}
+    window = time_window(plan, today)
+    update: PipelineState = {"notes": [] if window else _time_notes(plan), "tool_calls": calls.calls}
+    dates = {"since": window.since, "until": window.until} if window else {}
+    during = f" from {window.describe()}" if window else ""
+    if window:
+        log.info('   time limit "%s": %s', window.phrase, window.describe())
+        update["period"] = window.describe()
+        update["notes"].append(f'Time limit "{window.phrase}": activity counts cover {window.describe()}. Expert '
+                               "scores and first and last active dates cover all history.")
     if plan.person:
         update["profile"] = calls.run(
-            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person,
-            reason=f'The question names "{plan.person}", so find who that is and what they have worked on.')
+            "get_contributor_activity", traversal.get_contributor_activity, name=plan.person, **dates,
+            reason=f'The question names "{plan.person}", so find who that is and what they have worked on{during}.')
     if not plan.component:
         return update
     key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
@@ -139,7 +152,7 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
         found = retrieve_topical(topical, calls, today=today, search_reason=(
             f'No component is called "{plan.component}", so search commit summaries for it instead.'))
-        # The search kept to the time limit, so its notes replace this route's "couldn't be applied".
+        # The search kept to the time limit too, and its notes say how.
         notes = found["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
         return {**update, **found, "notes": notes, "plan": topical}
     name = _component_name(key)
@@ -147,8 +160,11 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         "get_experts_for_component", traversal.get_experts_for_component, component=key,
         reason=f"The question asks about the {name} component, so find who knows it best.")
     update["contributors"] = calls.run(
-        "get_component_contributors", traversal.get_component_contributors, component=key,
-        reason=f"Find everyone who has worked on {name}, not only its experts.")
+        "get_component_contributors", traversal.get_component_contributors, component=key, **dates,
+        reason=f"Find everyone who has worked on {name}{during}, not only its experts.")
+    if window and not update["contributors"]:
+        update["notes"].append(f"Nobody changed or reviewed {name} in {window.describe()}; the experts' last "
+                               "active dates show when it was last worked on.")
     return update
 
 

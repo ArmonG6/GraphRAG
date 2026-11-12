@@ -10,8 +10,8 @@ EXPECTED = {
     "search_commits_by_topic": {"topic", "repo", "component", "limit", "since", "until"},
     "search_prs_by_topic": {"topic", "repo", "component", "limit", "since", "until"},
     "get_experts_for_component": {"component", "limit"},
-    "get_component_contributors": {"component"},
-    "get_contributor_activity": {"name"},
+    "get_component_contributors": {"component", "since", "until"},
+    "get_contributor_activity": {"name", "since", "until"},
     "run_cypher": {"query"},
 }
 
