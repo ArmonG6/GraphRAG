@@ -49,8 +49,8 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
     # structural
     ("Who is the expert on the cache component?",
      QueryPlan(reason="Asks who knows a named component, so look up its experts.", type="structural", component="cache")),
-    ("What has Ada worked on in the last 3 months?",
-     QueryPlan(reason="Asks what one named person has worked on, so look up their activity.", type="structural", person="Ada", time_range="last 3 months")),
+    ("What has Ada worked on over the past half year?",
+     QueryPlan(reason="Asks what one named person has worked on, so look up their activity.", type="structural", person="Ada", time_range="last 6 months")),
     ("What is @samlee an expert in?",
      QueryPlan(reason="Asks what one named person is an expert in, so look up their activity.", type="structural", person="@samlee")),
     ("Who knows the storage subsystem best?",

@@ -58,7 +58,14 @@ class QueryPlan(BaseModel):
         "Person named in the question, as written (name or GitHub login). Null if no person is named."
     ))
     time_range: str | None = Field(default=None, description=(
-        "Time limit stated in the question, as written, e.g. 'last 6 months' or 'since August'. "
+        "Time limit stated in the question, written in one of these forms: 'last N days/weeks/months/years', "
+        "'this week/month/year', 'today', 'yesterday', 'since <point>', 'since last week/month/year', "
+        "'after <point>', 'before <point>', 'in <point>' or 'between <point> and <point>'. A point is a "
+        "year (2024), a month with or without a year (March 2024, August) or a date (2024-03-15). "
+        "Rewrite other wordings into these forms: 'over the past half year' -> 'last 6 months', "
+        "'the past quarter' -> 'last 3 months', 'Q3 2025' -> 'between July 2025 and September 2025', "
+        "'so far this year' -> 'this year'. Never turn a relative limit into dates: 'last year' stays "
+        "'last year'. Keep a vague limit as written ('recently', 'lately'). "
         "Null if the question has no time limit."
     ))
 
