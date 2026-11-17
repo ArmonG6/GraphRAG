@@ -8,7 +8,7 @@ GitHub repo -> Postgres -> LLM summaries -> embeddings -> Neo4j -> chat API -> c
 ```
 
 The example repository is `presmihaylov/todocheck` (about 180 commits). The first run takes about
-30 minutes, mostly downloads and waiting for summaries, and costs about 7 cents of OpenRouter credit.
+30 minutes, mostly downloads and waiting for summaries, and costs about 10 cents of OpenRouter credit.
 
 Where PowerShell (Windows) and bash (macOS, Linux, Codespaces) need different commands, both are
 shown. Run commands from the repository's root folder unless a step says otherwise.
@@ -130,12 +130,25 @@ On Windows, the ingest may print a `PermissionError` about a temporary folder en
 `todocheck`. It's harmless: the library that reads the git history couldn't delete its temporary
 copy of the repository, and everything was still stored.
 
-### Embed, load into Neo4j and index
+### Summarize the pull requests
 
 From `backend`:
 
 ```
 cd ..
+python -m ingestion.summarize_prs --dry-run
+python -m ingestion.summarize_prs
+```
+
+The dry run shows how many pull requests are waiting and the prompt for the first one, at no cost.
+Run it after the commit summaries: a merged pull request's prompt includes the summary of the
+commit it became. Like the commit summaries, it only does the pull requests still missing one.
+
+### Embed, load into Neo4j and index
+
+Still from `backend`:
+
+```
 python -m ingestion.embed_commits --dry-run
 python -m ingestion.embed_commits
 ```
@@ -237,7 +250,8 @@ pytest
   `python ingestion/sync_github_graph.py --only commits`, so Neo4j gets the new vectors.
 - **After ingesting new commits or pull requests:** run the graph loader, then
   `python -m ingestion.expertise`, so the scores include them. Each run replaces the previous one.
-- **Costs on todocheck:** about 7 cents to summarize all 184 commits, under a hundredth of a cent
+- **Costs on todocheck:** about 7 cents to summarize all 184 commits, about 3 cents for the 141 pull
+  requests, under a hundredth of a cent
   to embed them, and about a tenth of a cent per chat question.
 
 ## 9. Troubleshooting
