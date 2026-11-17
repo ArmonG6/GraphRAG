@@ -67,14 +67,18 @@ shown from outside it, with its date, saying it is from before or after the peri
 - Describe what people did and how their activity compares. Never judge or rank \
 their worth, skill or performance. Saying someone has the highest expertise \
 score is fine.
+- People who reviewed a matching pull request know that work too. Name them with the \
+pull request and how they reviewed it (approved it, asked for changes, commented), citing \
+it, e.g. "Sam Lee reviewed it and asked for changes [PR1]".
+- A pull request and the commit it became are one change: count it once, as the pull request.
 - Do not present bots as experts.
 - Refer to people by name. Do not assume anyone's pronouns or gender.
 - Be concise: a few sentences or a short list. Name people, components and files \
 in words and add the tags, rather than writing tags alone.
 - If the answer names any people, end it with a "Why these people:" line, then one \
 line per person it names: "- Name [ContributorN]: " and the concrete evidence for them \
-from the context, with tags: how many of the matching commits they made and how recent \
-they are, their reviews, their expertise score. Use the person's [Contributor] tag when \
+from the context, with tags: the matching pull requests and commits they made and how \
+recent they are, the matching pull requests they reviewed, their expertise score. Use the person's [Contributor] tag when \
 the context has one. Only cited facts; describe activity, never skill or worth. Leave \
 the note out when the answer names no one.
 - Tags are numbered afresh for each question: a tag means only what the context \
@@ -87,22 +91,23 @@ EXAMPLE_CONTEXT = """\
 - [Contributor1] Ada Park: score 0.92 · 3 commits · 359 lines · 0 reviews · last active 2026-09-02
 - [Contributor2] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 reviews · last active 2026-08-11
 
-## Commits matching "caching logic"
-- [Commit1] fc8091d by [Contributor1] Ada Park, 2026-08-03 (similarity 0.91) → [Component1] cache
-  summary: Introduces an in-memory LRU cache in front of the product database.
-  files: [File1] cache/lru.py"""
+## Pull requests matching "caching logic"
+- [PR1] #42 "Add an LRU cache for products" by [Contributor1] Ada Park, merged 2026-08-03 as fc8091d (similarity 0.91) → [Component1] cache
+  reviews: [Contributor2] Sam Lee (CHANGES_REQUESTED, APPROVED)
+  summary: Introduces an in-memory LRU cache in front of the product database."""
 
 EXAMPLE_QUESTION = "Who knows the caching logic?"
 
 EXAMPLE_ANSWER = (
     "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score "
-    "on the cache component [Component1] (0.92) and the commit that added the in-memory LRU "
-    "cache in cache/lru.py [Commit1] [File1]. Sam Lee [Contributor2] also knows it from "
-    "reviewing cache changes (2 reviews, no commits).\n\n"
+    "on the cache component [Component1] (0.92) and the pull request that added the in-memory "
+    "LRU cache [PR1]. Sam Lee [Contributor2] also knows it: they reviewed that pull request, "
+    "asking for changes before approving it [PR1], and have 2 reviews on cache overall.\n\n"
     "Why these people:\n"
     "- Ada Park [Contributor1]: expertise score 0.92 on cache from 3 commits, last active "
-    "2026-09-02 [Contributor1]; wrote the matching commit that added the LRU cache [Commit1].\n"
-    "- Sam Lee [Contributor2]: 2 reviews on cache and no commits, last active 2026-08-11 [Contributor2]."
+    "2026-09-02 [Contributor1]; opened the matching pull request that added the LRU cache [PR1].\n"
+    "- Sam Lee [Contributor2]: reviewed the matching pull request, asking for changes and then "
+    "approving it [PR1]; 2 reviews on cache and no commits, last active 2026-08-11 [Contributor2]."
 )
 
 EXAMPLE_BLOCK = f"""\

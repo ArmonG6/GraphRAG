@@ -11,6 +11,7 @@ import os
 import pytest
 
 from app.llm.chain import answer_question
+from app.llm.context_assembly import without_repeats
 from app.llm.llm_provider import FakeChatModel
 
 QUESTION = "Who worked on Jira API token authentication?"
@@ -47,23 +48,30 @@ def test_topical_question_is_answered_from_the_real_graph(real_graph):
     assert experts and experts[0].contributor.github_login == "presmihaylov"
     assert {e.component_key.split(":")[1] for e in experts} <= {"authmanager", "config", "issuetracker"}
 
-    # The tags in the answer resolve to the top hit's real SHA and author
+    # The top commit is #174's squash commit, the same change, so #174's line stands for it
+    # ("merged ... as b2701e2") and [Commit1] is the first matching commit that is a separate change
+    listed = without_repeats(state["pr_hits"], hits)
+    assert listed and hits[0].sha not in {c.sha for c in listed}
+    assert f"as {hits[0].sha[:7]}" in state["context"].text
+
+    # The tags in the answer resolve to real SHAs and people
     answer = state["answer"]
     assert answer.grounded and answer.invalid_tags == []
     citations = {c.label: c for c in answer.citations}
-    assert citations["Commit1"].ref_id == hits[0].sha and len(hits[0].sha) == 40
-    assert citations["Contributor1"].ref_id == hits[0].author.contributor_id
+    assert citations["Commit1"].ref_id == listed[0].sha and len(listed[0].sha) == 40
+    assert citations["Contributor1"].ref_id == experts[0].contributor.contributor_id
     assert citations["Contributor1"].ref_id.startswith(("github:", "email:"))
 
     # The answer LLM saw real data, but no email addresses
     sent_to_answer_llm = llm.received[1][-1].content
-    assert hits[0].sha[:7] in sent_to_answer_llm and TOPIC in sent_to_answer_llm
+    assert listed[0].sha[:7] in sent_to_answer_llm and TOPIC in sent_to_answer_llm
     assert "@" not in state["context"].text
 
-    # The graph explorer gets a path built from real IDs
+    # The graph explorer gets a path built from real IDs, with mehdy's review of #174
     node_ids = {n.id for n in answer.nodes}
-    assert hits[0].sha in node_ids and f"topic:{TOPIC}" in node_ids
-    assert any(e.type == "MATCHED" and e.target == hits[0].sha for e in answer.edges)
+    assert listed[0].sha in node_ids and jira.pr_key in node_ids and f"topic:{TOPIC}" in node_ids
+    assert any(e.type == "MATCHED" and e.target == listed[0].sha for e in answer.edges)
+    assert any(e.type == "REVIEWED" and e.target == jira.pr_key for e in answer.edges)
 
 
 def test_unsupported_question_never_touches_the_graph(real_graph, monkeypatch):

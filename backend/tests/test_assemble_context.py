@@ -143,3 +143,52 @@ def test_the_contributors_heading_gives_the_total_so_the_answer_never_counts():
     rows = get_component_contributors("api")
     text = assemble_context(contributors=rows).text
     assert f"## Contributors to [Component1] api ({len(rows)} contributors in total)" in text
+
+
+# --- A pull request and the commit it became ---------------------------------------------
+
+def _pr_hit(number, **changes):
+    from retrieval import stub_data
+    from retrieval.models import PullRequestHit
+
+    pr = next(p for p in stub_data.PULL_REQUESTS if p.number == number)
+    return PullRequestHit(**(pr.model_dump() | changes), similarity=0.8)
+
+
+def _commit_hit(prefix, **changes):
+    from retrieval import stub_data
+    from retrieval.models import CommitHit
+
+    commit = next(c for c in stub_data.COMMITS if c.sha.startswith(prefix))
+    return CommitHit(**(commit.model_dump() | changes), similarity=0.7)
+
+
+def _commit_refs(ctx):
+    return {c.ref_id[:7] for c in ctx.citations.values() if c.kind == "commit"}
+
+
+def test_a_squash_merged_pull_request_stands_for_its_commit():
+    # #15 has one commit, 41ee4b9, by the same person: the same change, so it is listed once
+    ctx = assemble_context(pr_hits=[_pr_hit(15)], commit_hits=[_commit_hit("41ee4b9"), _commit_hit("fc8091d")])
+    assert " as 41ee4b9 (similarity" in ctx.text and ctx.text.count("41ee4b9") == 1
+    assert _commit_refs(ctx) == {"fc8091d"}
+
+
+def test_a_commit_by_someone_else_than_the_pull_requests_author_stays():
+    other = _commit_hit("fc8091d").author
+    ctx = assemble_context(pr_hits=[_pr_hit(15)], commit_hits=[_commit_hit("41ee4b9", author=other.model_dump())])
+    assert _commit_refs(ctx) == {"41ee4b9"}
+
+
+def test_a_merged_branchs_commits_stay_and_the_pull_request_counts_them():
+    # #12 merged a branch of two commits; each is one part of the change, with its own files
+    ctx = assemble_context(pr_hits=[_pr_hit(12)], commit_hits=[_commit_hit("fc8091d"), _commit_hit("270f7ff")])
+    assert " with 2 commits (similarity" in ctx.text
+    assert _commit_refs(ctx) == {"fc8091d", "270f7ff"}
+
+
+def test_a_pull_request_that_was_not_merged_names_no_commit_and_hides_none():
+    ctx = assemble_context(pr_hits=[_pr_hit(15, merged_at=None)])
+    assert ", not merged (similarity" in ctx.text and "41ee4b9" not in ctx.text
+    ctx = assemble_context(pr_hits=[_pr_hit(15, merged_at=None)], commit_hits=[_commit_hit("41ee4b9")])
+    assert _commit_refs(ctx) == {"41ee4b9"}
