@@ -327,16 +327,24 @@ def render_contributor(row: ContributorRow, reg: TagRegistry) -> list[str]:
     ]
 
 
-def _merged_as(pr: PullRequestHit) -> str:
-    """" as b2701e2" for a squash merge, " with 3 commits" for a merged branch, "" if none are known."""
+def _merged_as(pr: PullRequestHit, reg: TagRegistry, commit: CommitHit | None) -> str:
+    """How a merged pull request reached the code.
+
+    " as [Commit1] b2701e2" when its one commit also matched the topic (a squash merge: the same
+    change, listed once, here, so it can still be cited and drawn), " as b2701e2" when that commit
+    didn't match, " with 3 commits" for a merged branch, "" if none are known.
+    """
+    if commit is not None:
+        return f" as [{_commit_tag(reg, commit)}] {commit.sha[:7]}"
     if len(pr.commit_shas) == 1:
         return f" as {pr.commit_shas[0][:7]}"
     return f" with {len(pr.commit_shas)} commits" if pr.commit_shas else ""
 
 
-def render_pr(pr: PullRequestHit, reg: TagRegistry) -> list[str]:
+def render_pr(pr: PullRequestHit, reg: TagRegistry, merged_as: CommitHit | None = None) -> list[str]:
+    """`merged_as` is the matching commit this pull request became, if it is one (see split_repeats)."""
     tag = reg.tag("pr", pr.pr_key, clip(pr.title, TITLE_CHARS))
-    status = (f"merged {_date(pr.merged_at)}{_merged_as(pr)}" if pr.merged_at
+    status = (f"merged {_date(pr.merged_at)}{_merged_as(pr, reg, merged_as)}" if pr.merged_at
               else f"opened {_date(pr.created_at)}, not merged")
     components = ", ".join(_component(reg, k) for k in pr.component_keys)
     lines = [
@@ -415,7 +423,7 @@ def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
 
 
 def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher,
-              period=None, earlier_commit_hits=()) -> list[_Section]:
+              period=None, earlier_commit_hits=(), merged_as=None) -> list[_Section]:
     """All sections in priority order: people first, raw query rows last."""
     sections: list[_Section] = []
     if profile:
@@ -428,8 +436,9 @@ def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cyphe
                                  lambda reg, k=key, n=len(rows): render_contributors_header(reg, k, n, period),
                                  rows, render_contributor))
     if pr_hits:
+        carried = merged_as or {}
         sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic, period),
-                                 list(pr_hits), render_pr))
+                                 list(pr_hits), lambda pr, reg: render_pr(pr, reg, carried.get(pr.pr_key))))
     if commit_hits:
         sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic, period),
                                  list(commit_hits), render_commit))
@@ -448,18 +457,31 @@ def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cyphe
     return sections
 
 
-def without_repeats(pr_hits: list[PullRequestHit], commit_hits: list[CommitHit]) -> list[CommitHit]:
-    """The commits, less those that are the same change as a listed pull request.
+def split_repeats(pr_hits: list[PullRequestHit],
+                  commit_hits: list[CommitHit]) -> tuple[list[CommitHit], dict[str, CommitHit]]:
+    """(the commits to list on their own, {pr_key: the matching commit that pull request became}).
 
     A squash merge turns a pull request into one commit, so a topic search often finds the same
-    change twice; listing both wastes space and makes answers count the work twice. So a
-    pull request with exactly one commit stands for it, and its line names the commit. A commit
-    by someone other than the pull request's author stays, since it credits another person, and
-    so do the commits of a merged branch: each is one part of the change, with its own files.
+    change twice; listing both wastes space and makes answers count the work twice. So a merged
+    pull request with exactly one commit carries it: its line names and tags the commit, and the
+    commit isn't listed again. A commit by someone other than the pull request's author is
+    listed, since it credits another person, and so are the commits of a merged branch: each is
+    one part of the change, with its own files.
     """
-    authors = {pr.commit_shas[0]: pr.author.contributor_id
-               for pr in pr_hits if pr.merged_at and len(pr.commit_shas) == 1}
-    return [c for c in commit_hits if authors.get(c.sha) != c.author.contributor_id]
+    became = {pr.commit_shas[0]: pr for pr in pr_hits if pr.merged_at and len(pr.commit_shas) == 1}
+    listed, carried = [], {}
+    for commit in commit_hits:
+        pr = became.get(commit.sha)
+        if pr is not None and pr.author.contributor_id == commit.author.contributor_id:
+            carried[pr.pr_key] = commit
+        else:
+            listed.append(commit)
+    return listed, carried
+
+
+def without_repeats(pr_hits: list[PullRequestHit], commit_hits: list[CommitHit]) -> list[CommitHit]:
+    """The commits to list on their own: those that aren't the same change as a listed pull request."""
+    return split_repeats(pr_hits, commit_hits)[0]
 
 
 def _join(blocks: list[list[str]]) -> str:
@@ -494,8 +516,8 @@ def assemble_context(
     their headings. `earlier_commit_hits` are the latest matches from outside it,
     given when nothing inside it matched, under their own heading.
 
-    A commit that is the same change as a listed pull request is left out; the pull request's
-    line names it (see without_repeats).
+    A commit that is the same change as a listed pull request isn't listed again: the pull
+    request's line names and tags it (see split_repeats).
 
     Sections are filled in priority order (profile, experts, contributors, PRs,
     commits, query rows), items in the order given (callers pass most relevant
@@ -509,7 +531,7 @@ def assemble_context(
     shown_items: dict[str, list[Any]] = {}  # section name -> items that made it into the text
 
     pr_hits = list(pr_hits)
-    commit_hits = without_repeats(pr_hits, list(commit_hits))
+    commit_hits, merged_as = split_repeats(pr_hits, list(commit_hits))
     note_lines = [f"- {clip(note, NOTE_CHARS)}" for note in notes if note.strip()]
     notes_text = "\n".join([NOTES_HEADER, *note_lines]) if note_lines else ""
     data_budget = max_chars - (len(notes_text) + 2 if notes_text else 0)  # +2 for the blank line after notes
@@ -518,7 +540,7 @@ def assemble_context(
         return len(_join(candidate)) + reserve <= data_budget
 
     for section in _sections(topic, profile, list(experts), list(contributors), pr_hits, commit_hits, cypher,
-                             period, list(earlier_commit_hits)):
+                             period, list(earlier_commit_hits), merged_as):
         section_mark = reg.checkpoint()
         lines = [section.header(reg)]
         shown = 0

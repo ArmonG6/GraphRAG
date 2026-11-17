@@ -167,11 +167,21 @@ def _commit_refs(ctx):
     return {c.ref_id[:7] for c in ctx.citations.values() if c.kind == "commit"}
 
 
-def test_a_squash_merged_pull_request_stands_for_its_commit():
-    # #15 has one commit, 41ee4b9, by the same person: the same change, so it is listed once
+def test_a_squash_merged_pull_request_carries_its_commit():
+    # #15 has one commit, 41ee4b9, by the same person: the same change, so it is listed once, on
+    # the pull request's line, where it can still be cited
     ctx = assemble_context(pr_hits=[_pr_hit(15)], commit_hits=[_commit_hit("41ee4b9"), _commit_hit("fc8091d")])
-    assert " as 41ee4b9 (similarity" in ctx.text and ctx.text.count("41ee4b9") == 1
-    assert _commit_refs(ctx) == {"fc8091d"}
+    assert " as [Commit1] 41ee4b9 (similarity" in ctx.text and ctx.text.count("41ee4b9") == 1
+    assert _commit_refs(ctx) == {"41ee4b9", "fc8091d"}
+    assert ctx.text.count("[Commit") == 2  # each commit once
+    # the graph links the pull request to the commit it became
+    assert any(e.type == "INCLUDES" and e.source == "acme/shop#15" and e.target.startswith("41ee4b9")
+               for e in ctx.edges)
+
+
+def test_a_pull_requests_commit_that_did_not_match_is_named_without_a_tag():
+    ctx = assemble_context(pr_hits=[_pr_hit(15)])
+    assert " as 41ee4b9 (similarity" in ctx.text and _commit_refs(ctx) == set()
 
 
 def test_a_commit_by_someone_else_than_the_pull_requests_author_stays():

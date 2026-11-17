@@ -70,7 +70,10 @@ score is fine.
 - People who reviewed a matching pull request know that work too. Name them with the \
 pull request and how they reviewed it (approved it, asked for changes, commented), citing \
 it, e.g. "Sam Lee reviewed it and asked for changes [PR1]".
-- A pull request and the commit it became are one change: count it once, as the pull request.
+- A pull request's line can name the commit it became ("merged ... as [Commit1] fc8091d"). \
+They are one change: mention them together ("the pull request that added X, merged as \
+commit fc8091d [PR1] [Commit1]") and count it once. Other matching commits are separate \
+work, often pushed without a pull request: mention them too, with who made them.
 - Do not present bots as experts.
 - Refer to people by name. Do not assume anyone's pronouns or gender.
 - Be concise: a few sentences or a short list. Name people, components and files \
@@ -78,8 +81,8 @@ in words and add the tags, rather than writing tags alone.
 - If the answer names any people, end it with a "Why these people:" line, then one \
 line per person it names: "- Name [ContributorN]: " and the concrete evidence for them \
 from the context, with tags: the matching pull requests and commits they made and how \
-recent they are, the matching pull requests they reviewed, their expertise score. Use the person's [Contributor] tag when \
-the context has one. Only cited facts; describe activity, never skill or worth. Leave \
+recent they are, the matching pull requests they reviewed, their expertise score. Use the \
+person's [Contributor] tag when the context has one. Only cited facts; describe activity, never skill or worth. Leave \
 the note out when the answer names no one.
 - Tags are numbered afresh for each question: a tag means only what the context \
 in the latest message says. Never mention the example below or compare tags with it."""
@@ -89,25 +92,33 @@ USER_TEMPLATE = "Context:\n{context}\n\nQuestion: {question}"
 EXAMPLE_CONTEXT = """\
 ## Experts on [Component1] cache
 - [Contributor1] Ada Park: score 0.92 · 3 commits · 359 lines · 0 reviews · last active 2026-09-02
-- [Contributor2] Sam Lee: score 0.30 · 0 commits · 0 lines · 2 reviews · last active 2026-08-11
+- [Contributor2] Sam Lee: score 0.30 · 1 commit · 40 lines · 2 reviews · last active 2026-08-11
 
 ## Pull requests matching "caching logic"
-- [PR1] #42 "Add an LRU cache for products" by [Contributor1] Ada Park, merged 2026-08-03 as fc8091d (similarity 0.91) → [Component1] cache
+- [PR1] #42 "Add an LRU cache for products" by [Contributor1] Ada Park, merged 2026-08-03 as [Commit1] fc8091d (similarity 0.91) → [Component1] cache
   reviews: [Contributor2] Sam Lee (CHANGES_REQUESTED, APPROVED)
-  summary: Introduces an in-memory LRU cache in front of the product database."""
+  summary: Introduces an in-memory LRU cache in front of the product database.
+
+## Commits matching "caching logic"
+- [Commit2] 9a1c2e4 by [Contributor2] Sam Lee, 2026-08-11 (similarity 0.84) → [Component1] cache
+  summary: Clears cached products when a product is updated, so stale prices are not served.
+  files: [File1] cache/invalidate.py"""
 
 EXAMPLE_QUESTION = "Who knows the caching logic?"
 
 EXAMPLE_ANSWER = (
     "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score "
     "on the cache component [Component1] (0.92) and the pull request that added the in-memory "
-    "LRU cache [PR1]. Sam Lee [Contributor2] also knows it: they reviewed that pull request, "
-    "asking for changes before approving it [PR1], and have 2 reviews on cache overall.\n\n"
+    "LRU cache, merged as commit fc8091d [PR1] [Commit1]. Sam Lee [Contributor2] also knows it: "
+    "they reviewed that pull request, asking for changes before approving it [PR1], and wrote the "
+    "commit that clears cached products when one is updated [Commit2] [File1].\n\n"
     "Why these people:\n"
     "- Ada Park [Contributor1]: expertise score 0.92 on cache from 3 commits, last active "
-    "2026-09-02 [Contributor1]; opened the matching pull request that added the LRU cache [PR1].\n"
+    "2026-09-02 [Contributor1]; opened the matching pull request that added the LRU cache, "
+    "merged as commit fc8091d [PR1] [Commit1].\n"
     "- Sam Lee [Contributor2]: reviewed the matching pull request, asking for changes and then "
-    "approving it [PR1]; 2 reviews on cache and no commits, last active 2026-08-11 [Contributor2]."
+    "approving it [PR1]; wrote the matching commit that clears cached products [Commit2]; "
+    "expertise score 0.30 on cache, last active 2026-08-11 [Contributor2]."
 )
 
 EXAMPLE_BLOCK = f"""\

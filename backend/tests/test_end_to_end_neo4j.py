@@ -7,6 +7,7 @@ retrieve -> assemble -> generate wiring, real IDs flowing into citations, and th
 """
 
 import os
+import re
 
 import pytest
 
@@ -48,17 +49,18 @@ def test_topical_question_is_answered_from_the_real_graph(real_graph):
     assert experts and experts[0].contributor.github_login == "presmihaylov"
     assert {e.component_key.split(":")[1] for e in experts} <= {"authmanager", "config", "issuetracker"}
 
-    # The top commit is #174's squash commit, the same change, so #174's line stands for it
-    # ("merged ... as b2701e2") and [Commit1] is the first matching commit that is a separate change
+    # The top commit is #174's squash commit, the same change, so it is listed once, tagged on
+    # #174's line ("merged ... as [Commit3] b2701e2"), and the other commits are listed on their own
     listed = without_repeats(state["pr_hits"], hits)
     assert listed and hits[0].sha not in {c.sha for c in listed}
-    assert f"as {hits[0].sha[:7]}" in state["context"].text
+    text = state["context"].text
+    assert re.search(rf"as \[Commit\d+\] {hits[0].sha[:7]} \(similarity", text) and text.count(hits[0].sha[:7]) == 1
 
     # The tags in the answer resolve to real SHAs and people
     answer = state["answer"]
     assert answer.grounded and answer.invalid_tags == []
     citations = {c.label: c for c in answer.citations}
-    assert citations["Commit1"].ref_id == listed[0].sha and len(listed[0].sha) == 40
+    assert citations["Commit1"].ref_id in {c.sha for c in hits} and len(citations["Commit1"].ref_id) == 40
     assert citations["Contributor1"].ref_id == experts[0].contributor.contributor_id
     assert citations["Contributor1"].ref_id.startswith(("github:", "email:"))
 
@@ -72,6 +74,8 @@ def test_topical_question_is_answered_from_the_real_graph(real_graph):
     assert listed[0].sha in node_ids and jira.pr_key in node_ids and f"topic:{TOPIC}" in node_ids
     assert any(e.type == "MATCHED" and e.target == listed[0].sha for e in answer.edges)
     assert any(e.type == "REVIEWED" and e.target == jira.pr_key for e in answer.edges)
+    # ...and #174 linked to the commit it became
+    assert any(e.type == "INCLUDES" and e.source == jira.pr_key and e.target == hits[0].sha for e in answer.edges)
 
 
 def test_unsupported_question_never_touches_the_graph(real_graph, monkeypatch):
