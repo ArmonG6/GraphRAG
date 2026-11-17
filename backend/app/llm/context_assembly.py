@@ -575,7 +575,7 @@ def assemble_context(
     if notes_text:
         text = f"{notes_text}\n\n{text}"
     citations = reg.citations
-    nodes, edges = _build_path(topic, shown_items, citations)
+    nodes, edges = _build_path(topic, shown_items, citations, {c.sha for c in merged_as.values()})
     return AssembledContext(text=text, citations=citations, nodes=nodes, edges=edges, omitted=omitted)
 
 
@@ -584,9 +584,12 @@ def assemble_context(
 class _PathBuilder:
     """Collects nodes/edges, only for entities that are cited (i.e. visible in the text)."""
 
-    def __init__(self, topic: str | None, citations: dict[str, Citation]) -> None:
+    def __init__(self, topic: str | None, citations: dict[str, Citation], by_hash: Iterable[str] = ()) -> None:
         self._cited = {(c.kind, c.ref_id): c for c in citations.values()}
         self._topic = topic or "search topic"
+        # Commits a pull request carries: a squash commit's message is the pull request's title, so
+        # labelled by message the two nodes would read alike. The commit shows its short hash instead.
+        self._by_hash = set(by_hash)
         self.nodes: dict[str, PathNode] = {}
         self.edges: dict[tuple[str, str, str], PathEdge] = {}
 
@@ -599,7 +602,8 @@ class _PathBuilder:
         citation = self._cited.get((kind, ref_id))
         if citation is None:
             return None
-        self.nodes.setdefault(ref_id, PathNode(id=ref_id, kind=kind, label=citation.title))
+        label = ref_id[:7] if kind == "commit" and ref_id in self._by_hash else citation.title
+        self.nodes.setdefault(ref_id, PathNode(id=ref_id, kind=kind, label=label))
         return ref_id
 
     def edge(self, source: tuple[str, str], type_: str, target: tuple[str, str], **properties: Any) -> None:
@@ -621,10 +625,13 @@ class _PathBuilder:
 
 
 def _build_path(
-    topic: str | None, shown: dict[str, list[Any]], citations: dict[str, Citation]
+    topic: str | None, shown: dict[str, list[Any]], citations: dict[str, Citation], by_hash: Iterable[str] = ()
 ) -> tuple[list[PathNode], list[PathEdge]]:
-    """Build the graph-explorer path from the items that were actually shown to the LLM."""
-    path = _PathBuilder(topic, citations)
+    """Build the graph-explorer path from the items that were actually shown to the LLM.
+
+    `by_hash` are commits labelled by their short hash: those a listed pull request carries.
+    """
+    path = _PathBuilder(topic, citations, by_hash)
     TOPIC = ("topic", "")
 
     for p in shown.get("profile", []):

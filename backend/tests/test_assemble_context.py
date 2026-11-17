@@ -202,3 +202,13 @@ def test_a_pull_request_that_was_not_merged_names_no_commit_and_hides_none():
     assert ", not merged (similarity" in ctx.text and "41ee4b9" not in ctx.text
     ctx = assemble_context(pr_hits=[_pr_hit(15, merged_at=None)], commit_hits=[_commit_hit("41ee4b9")])
     assert _commit_refs(ctx) == {"41ee4b9"}
+
+
+def test_in_the_graph_a_commit_its_pull_request_carries_shows_its_hash():
+    # a squash commit's message is its pull request's title: as labels, the two would read alike
+    ctx = assemble_context(pr_hits=[_pr_hit(15)], commit_hits=[_commit_hit("41ee4b9"), _commit_hit("fc8091d")])
+    labels = {n.id[:7]: n.label for n in ctx.nodes if n.kind == "commit"}
+    assert labels["41ee4b9"] == "41ee4b9"
+    assert labels["fc8091d"] != "fc8091d"  # a commit listed on its own keeps its message
+    # the citation keeps the message, for the chip
+    assert next(c.title for c in ctx.citations.values() if c.ref_id.startswith("41ee4b9")) != "41ee4b9"

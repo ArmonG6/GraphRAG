@@ -71,9 +71,10 @@ score is fine.
 pull request and how they reviewed it (approved it, asked for changes, commented), citing \
 it, e.g. "Sam Lee reviewed it and asked for changes [PR1]".
 - A pull request's line can name the commit it became ("merged ... as [Commit1] fc8091d"). \
-They are one change: mention them together ("the pull request that added X, merged as \
-commit fc8091d [PR1] [Commit1]") and count it once. Other matching commits are separate \
-work, often pushed without a pull request: mention them too, with who made them.
+They are one change: mention them together ("the pull request that added X and the commit \
+it became [PR1] [Commit1]") and count it once. Other matching commits are separate work, \
+often pushed without a pull request: mention them too, with who made them. Don't write a \
+commit's hash in words; its tag shows it.
 - Do not present bots as experts.
 - Refer to people by name. Do not assume anyone's pronouns or gender.
 - Be concise: a few sentences or a short list. Name people, components and files \
@@ -109,13 +110,13 @@ EXAMPLE_QUESTION = "Who knows the caching logic?"
 EXAMPLE_ANSWER = (
     "Ada Park [Contributor1] knows the caching logic best, with the highest expertise score "
     "on the cache component [Component1] (0.92) and the pull request that added the in-memory "
-    "LRU cache, merged as commit fc8091d [PR1] [Commit1]. Sam Lee [Contributor2] also knows it: "
+    "LRU cache and the commit it became [PR1] [Commit1]. Sam Lee [Contributor2] also knows it: "
     "they reviewed that pull request, asking for changes before approving it [PR1], and wrote the "
     "commit that clears cached products when one is updated [Commit2] [File1].\n\n"
     "Why these people:\n"
     "- Ada Park [Contributor1]: expertise score 0.92 on cache from 3 commits, last active "
     "2026-09-02 [Contributor1]; opened the matching pull request that added the LRU cache, "
-    "merged as commit fc8091d [PR1] [Commit1].\n"
+    "and made the commit it became [PR1] [Commit1].\n"
     "- Sam Lee [Contributor2]: reviewed the matching pull request, asking for changes and then "
     "approving it [PR1]; wrote the matching commit that clears cached products [Commit2]; "
     "expertise score 0.30 on cache, last active 2026-08-11 [Contributor2]."
