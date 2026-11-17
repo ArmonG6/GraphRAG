@@ -15,17 +15,17 @@ GitHub repo -> ingestion (Postgres) -> LLM summaries -> embeddings -> graph load
 ```
 
 1. **Ingest** commits, file changes, diffs and contributors into PostgreSQL.
-2. **Enrich** each commit with an LLM summary, component, category, priority and skills.
-3. **Embed** each commit's summary as a vector, so topics can be searched by meaning.
-4. **Load** the data into a Neo4j graph (users, repositories, commits, files and their relationships),
-   with a vector index on the commit embeddings.
+2. **Enrich** each commit and pull request with an LLM summary, component, category, priority and skills.
+3. **Embed** each summary as a vector, so topics can be searched by meaning.
+4. **Load** the data into a Neo4j graph (users, repositories, commits, pull requests, files and their
+   relationships), with vector indexes on the commit and pull request embeddings.
 5. **Answer** questions through a chat interface that retrieves from the graph and the database.
 
 ## Repository layout
 
 | Folder | Contents |
 |--------|----------|
-| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, commit embeddings and the Neo4j vector index. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
+| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, embeddings and the Neo4j vector indexes. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
 | `backend/retrieval/` | Reads the data: read-only Cypher runner, topic search over the commit embeddings and graph traversal over Neo4j. Answers from stub data unless `RETRIEVAL_BACKEND=neo4j`. |
 | `backend/app/` | LLM agent steps: query classification, context assembly and answer generation with citation checking. |
 | `backend/tests/` | Tests for retrieval and the LLM steps. |
@@ -100,7 +100,7 @@ For a complete setup from scratch, with every command, see
    python -m ingestion.summarize_prs
    python -m ingestion.embed_summaries
    ```
-4. Load the data into Neo4j with the graph loader, then create and check the vector index, and
+4. Load the data into Neo4j with the graph loader, then create and check the vector indexes, and
    score who knows each component:
    ```
    python ingestion/sync_github_graph.py

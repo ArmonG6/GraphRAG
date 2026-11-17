@@ -2,8 +2,11 @@ import os
 
 import pytest
 
+from ingestion import neo4j_setup
 from ingestion.neo4j_setup import (
     INDEX_NAME,
+    PR_INDEX_NAME,
+    PR_LABEL,
     IndexMismatchError,
     create_index_cypher,
     ensure_vector_index,
@@ -44,6 +47,8 @@ class FakeSession:
     def run(self, query, **params):
         self.driver.queries.append((" ".join(query.split()), params))
         if "SHOW VECTOR INDEXES" in query:
+            if self.driver.by_name is not None:
+                return FakeResult(self.driver.by_name.get(params["name"]))
             return FakeResult(self.driver.existing)
         if query.lstrip().startswith("MATCH"):
             return FakeResult(self.driver.counts)
@@ -51,13 +56,20 @@ class FakeSession:
 
 
 class FakeDriver:
-    def __init__(self, existing=None, counts=None):
-        self.existing = existing
+    def __init__(self, existing=None, counts=None, by_name=None):
+        self.existing = existing  # the index every lookup finds, or
+        self.by_name = by_name    # the indexes that exist, by name
         self.counts = counts or {"nodes": 184, "with_embedding": 184, "wrong_size": 0}
         self.queries = []
 
     def session(self, **kwargs):
         return FakeSession(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 def existing_index(dims=1536, labels=("Commit",), props=("embedding",), similarity="COSINE"):
@@ -71,6 +83,12 @@ def test_create_cypher_uses_the_configured_size():
     cypher = create_index_cypher(1536)
     assert "CREATE VECTOR INDEX `commit_embedding` IF NOT EXISTS FOR (n:`Commit`) ON n.`embedding`" in cypher
     assert "`vector.dimensions`: 1536" in cypher and "'cosine'" in cypher
+
+
+def test_create_cypher_for_the_pull_request_index():
+    cypher = create_index_cypher(1536, PR_INDEX_NAME, PR_LABEL)
+    assert ("CREATE VECTOR INDEX `pull_request_embedding` IF NOT EXISTS FOR (n:`PullRequest`) ON n.`embedding`"
+            in cypher)
 
 
 def test_creates_the_index_when_missing_then_waits_and_counts():
@@ -108,6 +126,32 @@ def test_wrong_size_embeddings_are_reported():
     ensure_vector_index(driver, 1536, out=lines.append)
     assert "wrong size (not searchable): 3" in lines[-2]
     assert lines[-1].startswith("Warning")
+
+
+def run_main(monkeypatch, driver):
+    monkeypatch.setattr(neo4j_setup, "load_local_env", lambda: False)
+    for name in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD"):
+        monkeypatch.setenv(name, "stand-in")
+    monkeypatch.delenv("EMBEDDING_DIMENSIONS", raising=False)
+    monkeypatch.setattr(neo4j_setup.GraphDatabase, "driver", lambda uri, auth: driver)
+    return neo4j_setup.main()
+
+
+def test_main_sets_up_the_commit_and_pull_request_indexes(monkeypatch):
+    driver = FakeDriver(by_name={})
+    assert run_main(monkeypatch, driver) == 0
+    created = [q.split("`")[1] for q, _ in driver.queries if q.startswith("CREATE VECTOR INDEX")]
+    assert created == ["commit_embedding", "pull_request_embedding"]
+    counted = [params["label"] for q, params in driver.queries if q.startswith("MATCH")]
+    assert counted == ["Commit", "PullRequest"]
+
+
+def test_main_still_sets_up_the_pull_request_index_when_the_commit_index_is_wrong(monkeypatch, capsys):
+    driver = FakeDriver(by_name={"commit_embedding": existing_index(dims=384)})
+    assert run_main(monkeypatch, driver) == 1
+    assert "embed_summaries --redo" in capsys.readouterr().err
+    created = [q.split("`")[1] for q, _ in driver.queries if q.startswith("CREATE VECTOR INDEX")]
+    assert created == ["pull_request_embedding"]
 
 
 # --- Optional: against a real Neo4j, using a separate throwaway index and label -------

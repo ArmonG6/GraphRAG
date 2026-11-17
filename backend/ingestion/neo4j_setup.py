@@ -1,14 +1,14 @@
-"""Neo4j setup for semantic search: the vector index on Commit.embedding.
+"""Neo4j setup for semantic search: the vector indexes on Commit.embedding and PullRequest.embedding.
 
 Run from the backend/ folder (settings from backend/.env: NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD):
 
     python -m ingestion.neo4j_setup
 
-Safe to run more than once. The index size must match the embedding model
+Safe to run more than once. Each index's size must match the embedding model
 (EMBEDDING_DIMENSIONS, default 1536): an existing index with a different size,
 or on a different label or property, is reported as an error instead of
 quietly producing wrong search results. Neo4j skips vectors of the wrong length
-when indexing, so the run also counts commits whose embedding has the wrong size.
+when indexing, so the run also counts nodes whose embedding has the wrong size.
 """
 
 import os
@@ -22,7 +22,10 @@ from app.llm.embedding_provider import DEFAULT_DIMENSIONS
 
 INDEX_NAME = "commit_embedding"
 LABEL = "Commit"
+PR_INDEX_NAME = "pull_request_embedding"
+PR_LABEL = "PullRequest"
 PROPERTY = "embedding"
+INDEXES = ((INDEX_NAME, LABEL), (PR_INDEX_NAME, PR_LABEL))  # (name, label) of every index search uses
 SIMILARITY = "cosine"
 WAIT_SECONDS = 120
 
@@ -65,8 +68,8 @@ def _check_existing(found: dict, dimensions: int, name: str, label: str, prop: s
     if problems:
         raise IndexMismatchError(
             f"Vector index '{name}' already exists but " + "; ".join(problems) + ". "
-            f"If the embedding model changed, re-embed the commits, then drop the old index "
-            f"(DROP INDEX `{name}`) and run this setup again."
+            f"If the embedding model changed, re-embed the summaries (python -m ingestion.embed_summaries "
+            f"--redo), then drop the old index (DROP INDEX `{name}`) and run this setup again."
         )
 
 
@@ -93,7 +96,8 @@ def ensure_vector_index(
     out(f"Index is ONLINE. {label} nodes: {counts['nodes']}; with an embedding: {counts['with_embedding']}; "
         f"wrong size (not searchable): {counts['wrong_size']}.")
     if counts["wrong_size"]:
-        out("Warning: some embeddings have the wrong size; re-run the embedding job with the current model.")
+        out("Warning: some embeddings have the wrong size; re-embed them with the current model "
+            "(python -m ingestion.embed_summaries --redo).")
     return counts
 
 
@@ -105,13 +109,15 @@ def main() -> int:
         return 2
     dimensions = int(os.environ.get("EMBEDDING_DIMENSIONS") or DEFAULT_DIMENSIONS)
     auth = (os.environ["NEO4J_USERNAME"], os.environ["NEO4J_PASSWORD"])
+    status = 0
     with GraphDatabase.driver(os.environ["NEO4J_URI"], auth=auth) as driver:
-        try:
-            ensure_vector_index(driver, dimensions)
-        except IndexMismatchError as exc:
-            print(exc, file=sys.stderr)
-            return 1
-    return 0
+        for name, label in INDEXES:
+            try:
+                ensure_vector_index(driver, dimensions, name=name, label=label)
+            except IndexMismatchError as exc:  # report it, and still set up the other index
+                print(exc, file=sys.stderr)
+                status = 1
+    return status
 
 
 if __name__ == "__main__":
