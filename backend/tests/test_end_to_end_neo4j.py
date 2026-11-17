@@ -39,7 +39,9 @@ def test_topical_question_is_answered_from_the_real_graph(real_graph):
     hits = state["commit_hits"]
     assert hits and all(h.repo == "presmihaylov/todocheck" for h in hits)
     assert any("apitoken" in h.message for h in hits[:3])
-    assert state["pr_hits"] == []  # pull requests aren't in the team's graph yet
+    # ...and the Jira API token pull request, reviewed by mehdy (not by its author's own replies)
+    jira = next(pr for pr in state["pr_hits"] if pr.number == 174)
+    assert {r.github_login for r in jira.reviewers} == {"mehdy"}
     # Experts come from the components the hits touched most, never the root or test folders here
     experts = state["experts"]
     assert experts and experts[0].contributor.github_login == "presmihaylov"

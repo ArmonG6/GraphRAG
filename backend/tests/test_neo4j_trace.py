@@ -8,6 +8,7 @@ def test_trace_prints_each_stage_without_calling_an_llm(monkeypatch):
     fake_expert = traversal.get_experts_for_component("cache")[0]
     monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
     monkeypatch.setattr(neo4j_search, "search_commits", lambda topic, **kwargs: fake_hits)
+    monkeypatch.setattr(neo4j_search, "search_prs", lambda topic, **kwargs: [])
     monkeypatch.setattr(neo4j_traversal, "get_experts_for_component",
                         lambda key, limit=5: [fake_expert] if key == fake_expert.component_key else [])
 

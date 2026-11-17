@@ -634,11 +634,13 @@ def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> Assembled
     )
     out(f'=== Topic search on the real graph: "{topic}"')
     out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')} and "
-        f"{_plural(len(retrieved.get('experts', [])), 'expert')} (pull requests aren't in the graph yet; experts come "
-        f"from python -m ingestion.expertise).")
+        f"{_plural(len(retrieved.get('experts', [])), 'expert')} (experts come from python -m ingestion.expertise).")
     for hit in hits:
         first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
         out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
+    for pr in retrieved.get("pr_hits", []):
+        reviewers = ", ".join(dict.fromkeys(r.display_name for r in pr.reviewers)) or "no reviews"
+        out(f"  {pr.similarity:.3f}  #{pr.number}  {pr.title[:62]}  ({pr.author.display_name}; reviewed by {reviewers})")
     for row in retrieved.get("experts", []):
         out(f"  expert in {row.component_key.split(':', 1)[-1]}: {row.contributor.display_name} "
             f"({row.score:.0%}, {row.commit_count} commits, {row.review_count} reviews)")

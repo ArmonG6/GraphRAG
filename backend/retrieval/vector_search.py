@@ -120,12 +120,18 @@ def search_prs_by_topic(
         PullRequestHits, most similar first. Empty if nothing matches or the
         component is unknown.
 
-    Real version: embed `topic`, query the PullRequest.embedding vector index,
-    then traverse OPENED, REVIEWED, INCLUDES and the PR's components. With
-    RETRIEVAL_BACKEND=neo4j this returns no hits until pull requests are ingested.
+    Real version: with RETRIEVAL_BACKEND=neo4j, embed `topic`, search the
+    pull_request_embedding vector index, then follow OPENED to the author, REVIEWED to
+    the reviewers (leaving out the author's own replies and bots), and MERGED_AS /
+    INCLUDES to the commits and their components. Pull requests that were not merged
+    are included. With a time limit, score every pull request directly and keep those
+    opened in the period above a bar set by the topic. See retrieval/neo4j_search.py.
     """
     if use_neo4j():
-        return []  # pull requests have no summaries or embeddings to search yet
+        if component:  # "the issue tracker subsystem" -> its component key, as the expert lookups do
+            component = resolve_component_key(component, repo) or component
+        return neo4j_search.search_prs(topic, repo=repo, component=component, limit=limit,
+                                       since=since, until=until)
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
