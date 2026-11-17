@@ -149,12 +149,12 @@ commit it became. Like the commit summaries, it only does the pull requests stil
 Still from `backend`:
 
 ```
-python -m ingestion.embed_commits --dry-run
-python -m ingestion.embed_commits
+python -m ingestion.embed_summaries --dry-run
+python -m ingestion.embed_summaries
 ```
 
-The dry run shows what would be embedded, at no cost. Commits without a summary are skipped and
-counted, so run the summaries first.
+This embeds the commit and pull request summaries. The dry run shows what would be embedded, at no
+cost. Rows without a summary are skipped and counted, so run the summaries first.
 
 Load the data into Neo4j with the graph loader, then index it and score it:
 
@@ -246,8 +246,8 @@ pytest
 ## 8. Day to day
 
 - **After restarting your computer:** `docker start rag_db graphrag-neo4j`.
-- **After new summaries or embeddings:** run `python -m ingestion.embed_commits`, then
-  `python ingestion/sync_github_graph.py --only commits`, so Neo4j gets the new vectors.
+- **After new summaries or embeddings:** run `python -m ingestion.embed_summaries`, then
+  `python ingestion/sync_github_graph.py --only commits,pull_requests`, so Neo4j gets the new vectors.
 - **After ingesting new commits or pull requests:** run the graph loader, then
   `python -m ingestion.expertise`, so the scores include them. Each run replaces the previous one.
 - **Costs on todocheck:** about 7 cents to summarize all 184 commits, about 3 cents for the 141 pull
@@ -278,8 +278,10 @@ pytest
   docker exec rag_db psql -U postgres -d rag_db -c "UPDATE files SET path = replace(path, '\', '/') WHERE strpos(path, '\') > 0;"
   docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commit_files SET previous_filename = replace(previous_filename, '\', '/') WHERE strpos(previous_filename, '\') > 0;"
   ```
-- **`embed_commits` reports commits "waiting for a summary".** Run `python run.py` again; it
-  retries the summaries that failed.
+- **`embed_summaries` reports rows "waiting for a summary".** For commits, run `python run.py`
+  again; for pull requests, `python -m ingestion.summarize_prs`. Both retry the summaries that failed.
+- **`embed_summaries` says pull requests were skipped.** The database predates their embedding
+  columns: run `backend/ingestion/migrations/002_add_pull_request_embeddings.sql` once, then embed again.
 - **`docker run` says the name is already in use.** The container already exists, so start it with
   `docker start rag_db` or `docker start graphrag-neo4j` instead.
 - **A port is already in use (5433, 7474, 7687, 8000 or 5173).** Something else is running there,

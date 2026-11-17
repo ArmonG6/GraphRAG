@@ -31,7 +31,7 @@ from pydantic import Field
 
 from app.llm.context_assembly import llm_safe
 from ingestion import enrich
-from ingestion.embed_commits import summary_from_llm_data
+from ingestion.embed_summaries import summary_from_llm_data
 
 MAX_COMMIT_SUMMARIES = 10  # a squash merge has one; a merged branch can have many
 

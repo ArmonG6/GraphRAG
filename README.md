@@ -92,10 +92,13 @@ For a complete setup from scratch, with every command, see
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
 2. Ingest and enrich the repo (see [Getting started](#getting-started)). A database created before
    the embedding columns existed gets them from
-   `backend/ingestion/migrations/001_add_commit_embeddings.sql`, which drops nothing.
-3. From `backend/`, embed each commit's summary (add `--dry-run` first to see what it would do, at no cost):
+   `backend/ingestion/migrations/001_add_commit_embeddings.sql` and
+   `002_add_pull_request_embeddings.sql`, which drop nothing.
+3. From `backend/`, summarize the pull requests, then embed the commit and pull request summaries
+   (add `--dry-run` to either first to see what it would do, at no cost):
    ```
-   python -m ingestion.embed_commits
+   python -m ingestion.summarize_prs
+   python -m ingestion.embed_summaries
    ```
 4. Load the data into Neo4j with the graph loader, then create and check the vector index, and
    score who knows each component:
