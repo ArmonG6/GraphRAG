@@ -14,7 +14,7 @@ Merge commits (2+ parents) are skipped: they repeat other commits' work and cred
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
@@ -26,6 +26,7 @@ from retrieval.backend import get_graph_driver
 from retrieval.components import component_keys
 from retrieval.models import CommitHit, CommitRef
 from retrieval.people import contributor_for
+from retrieval.period import start_of
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,39 @@ MATCH (c:Commit)
 WITH c, score WHERE count {{ (c)-[:PARENT]->() }} <= 1
 MATCH (c)-[:IN]->(r:Repository)
 WHERE $repo IS NULL OR r.full_name = $repo
+OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
+OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
+WITH c, score, r, u, collect(f.path) AS paths
+RETURN c.sha AS sha, r.full_name AS repo, c.message AS message, c.llm_summary AS summary,
+       c.committed_at AS committed_at, c.additions AS additions, c.deletions AS deletions,
+       c.author_name AS author_name, c.author_email AS author_email, c.embedding_model AS embedding_model,
+       u.pg_id AS user_id, u.login AS login, u.name AS user_name, u.type AS user_type,
+       paths, score
+ORDER BY score DESC
+"""
+
+
+# With a time limit the vector index can't be used: it returns the closest commits from all
+# history, and a short period would usually have none among them. So every commit is scored
+# directly (the same 0-1 scale as the index), and those inside the period are kept, but only
+# if they clear a bar set by the topic itself: halfway between the typical commit's score
+# and the best one's. Without the bar, the closest commits in a quiet period always "match",
+# however unrelated: on todocheck the last year holds just two README sponsor commits, which
+# rank 34th to 181st of 184 for real topics. Scores differ from topic to topic (most commits
+# score about 0.52 against "pizza delivery" but 0.67 against "issue tracker validation"),
+# so a fixed cut-off would not work.
+SEARCH_COMMITS_IN_PERIOD = """
+MATCH (c:Commit)-[:IN]->(r:Repository)
+WHERE c.embedding IS NOT NULL AND ($repo IS NULL OR r.full_name = $repo)
+  AND count { (c)-[:PARENT]->() } <= 1
+WITH c, r, vector.similarity.cosine(c.embedding, $vector) AS score
+WITH collect({c: c, r: r, score: score}) AS scored, max(score) AS best, percentileCont(score, 0.5) AS typical
+UNWIND scored AS x
+WITH x.c AS c, x.r AS r, x.score AS score, (best + typical) / 2 AS bar
+WHERE score >= bar
+  AND ($since IS NULL OR c.committed_at >= $since)
+  AND ($until IS NULL OR c.committed_at < $until)
+WITH c, r, score ORDER BY score DESC LIMIT $k
 OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
 OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
 WITH c, score, r, u, collect(f.path) AS paths
@@ -119,12 +153,19 @@ def search_commits(
     component: str | None = None,
     limit: int = 10,
     *,
+    since: date | None = None,
+    until: date | None = None,
     driver: Driver | None = None,
     embedder: Embeddings | None = None,
 ) -> list[CommitHit]:
-    """Embed `topic`, find the closest commits in the vector index, and return them as CommitHits."""
+    """Embed `topic`, find the closest commits, and return them as CommitHits.
+
+    Without a time limit this uses the vector index. With `since` and/or `until` it keeps only
+    commits from that period that clearly match the topic (see SEARCH_COMMITS_IN_PERIOD).
+    """
     if not topic or not topic.strip() or limit < 1:
         return []
+    timed = since is not None or until is not None
     repo, folder = _split_component(component, repo)
     embedder = embedder or get_embedder()
     start = time.perf_counter()
@@ -134,10 +175,11 @@ def search_commits(
 
     driver = driver or get_graph_driver()
     start = time.perf_counter()
+    query, params = SEARCH_COMMITS, {"vector": vector, "k": k, "repo": repo}
+    if timed:
+        query, params = SEARCH_COMMITS_IN_PERIOD, params | {"since": start_of(since), "until": start_of(until)}
     with driver.session(default_access_mode=READ_ACCESS) as session:
-        rows = session.execute_read(
-            lambda tx: [record.data() for record in tx.run(SEARCH_COMMITS, vector=vector, k=k, repo=repo)]
-        )
+        rows = session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
     searched = time.perf_counter() - start
 
     stored = {row["embedding_model"] for row in rows if row.get("embedding_model")}
@@ -151,5 +193,6 @@ def search_commits(
     hits = [hit for hit in map(to_commit_hit, rows) if hit is not None]
     if folder:
         hits = [h for h in hits if any(key.split(":", 1)[-1] == folder for key in h.component_keys)]
-    log.info("   Neo4j vector search: %d candidates, kept the best %d (%.2fs)", len(rows), min(len(hits), limit), searched)
+    kind = "search inside the time limit" if timed else "vector search"
+    log.info("   Neo4j %s: %d candidates, kept the best %d (%.2fs)", kind, len(rows), min(len(hits), limit), searched)
     return hits[:limit]

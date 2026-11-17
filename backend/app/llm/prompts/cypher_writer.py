@@ -46,6 +46,9 @@ e.g. AS person or AS reviews, put the most relevant rows first, and return at mo
 now, such as "last year", use datetime() - duration(...), not a written-out date.
 - When you are told which person or component the question means, match it by the ID \
 given (contributor_id or component_key), not by name.
+- People name files loosely ("the README", "auth.go"). Match a file by the end of its \
+path, ignoring case, e.g. toLower(f.path) ENDS WITH 'auth.go', or for a name without an \
+extension, any file of that name: toLower(f.path) =~ '(.*/)?readme([.].*)?'.
 - If this graph can't answer the question, return an empty query instead of guessing.
 
 Graph:

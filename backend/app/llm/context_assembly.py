@@ -233,26 +233,39 @@ def _topic_suffix(topic: str | None) -> str:
 
 # Headers
 
-def render_profile_header() -> str:
+def render_profile_header(period: str | None = None) -> str:
+    if period:
+        return f"## Contributor profile (counts and recent commits from {period}; expertise and active dates from all history)"
     return "## Contributor profile"
 
 
-def render_experts_header(reg: TagRegistry, component_key: str) -> str:
-    return f"## Experts on {_component(reg, component_key)}"
+def render_experts_header(reg: TagRegistry, component_key: str, period: str | None = None) -> str:
+    all_history = " (scores, counts and last active dates from all history)" if period else ""
+    return f"## Experts on {_component(reg, component_key)}{all_history}"
 
 
-def render_contributors_header(reg: TagRegistry, component_key: str, total: int | None = None) -> str:
+def render_contributors_header(reg: TagRegistry, component_key: str, total: int | None = None,
+                               period: str | None = None) -> str:
     """`total`: how many contributors the component has, so the answer never has to count them."""
     count = f" ({_count(total, 'contributor')} in total)" if total is not None else ""
-    return f"## Contributors to {_component(reg, component_key)}{count}"
+    return f"## Contributors to {_component(reg, component_key)}{_period_suffix(period)}{count}"
 
 
-def render_prs_header(topic: str | None) -> str:
-    return f"## Pull requests matching{_topic_suffix(topic)}"
+def _period_suffix(period: str | None) -> str:
+    return f" from {period}" if period else ""
 
 
-def render_commits_header(topic: str | None) -> str:
-    return f"## Commits matching{_topic_suffix(topic)}"
+def render_prs_header(topic: str | None, period: str | None = None) -> str:
+    return f"## Pull requests matching{_topic_suffix(topic)}{_period_suffix(period)}"
+
+
+def render_commits_header(topic: str | None, period: str | None = None) -> str:
+    return f"## Commits matching{_topic_suffix(topic)}{_period_suffix(period)}"
+
+
+def render_earlier_commits_header(topic: str | None) -> str:
+    """For the latest matches from outside the time limit, when nothing inside it matched."""
+    return f"## Latest commits matching{_topic_suffix(topic)}, from outside the time limit"
 
 
 def render_query_header(result: QueryResult) -> str:
@@ -264,26 +277,36 @@ def render_query_header(result: QueryResult) -> str:
 # Items
 
 def render_profile(p: ContributorProfile, reg: TagRegistry) -> list[str]:
+    """With a time limit (period_components set), the counts and recent commits are the period's."""
     who = _person(reg, p.contributor)
     login = f" (@{p.contributor.github_login})" if p.contributor.github_login else ""
+    timed = p.period_components is not None
+    counts = f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'PR review')}"
     lines = [
-        f"{who}{login} · active {_date(p.first_active)} to {_date(p.last_active)} · "
-        f"{_count(p.commit_count, 'commit')} · {_count(p.pr_count, 'PR')} · {_count(p.review_count, 'PR review')}"
+        f"{who}{login} · active {_date(p.first_active)} to {_date(p.last_active)}"
+        + (f" (all history) · in the period: {counts}" if timed else f" · {counts}")
     ]
     if p.other_names:
         lines.append("  also appears in git as: " + ", ".join(llm_safe(n) for n in p.other_names))
+    if timed:
+        parts = [f"{_component(reg, r.component_key)} ({_count(r.commit_count, 'commit')}, "
+                 f"{_count(r.review_count, 'PR review')})" for r in p.period_components]
+        lines.append("  in the period worked on: " + (", ".join(parts) if parts else "nothing"))
+        if len(parts) > 1:  # so the answer doesn't add them up and find they exceed the totals
+            lines.append("  (a commit or pull request that changed several components counts once for each)")
     if p.top_components:
         parts = [f"{_component(reg, r.component_key)} (score {r.score:.2f}, {_count(r.commit_count, 'commit')})"
                  for r in p.top_components]
-        lines.append("  expert in: " + ", ".join(parts))
+        lines.append(f"  expert in{' (all history)' if timed else ''}: " + ", ".join(parts))
     elif p.other_components:
-        lines.append("  expert in: no component")
+        lines.append(f"  expert in{' (all history)' if timed else ''}: no component")
     if p.other_components:
         parts = [f"{_component(reg, r.component_key)} ({_count(r.commit_count, 'commit')}, "
                  f"{_count(r.review_count, 'PR review')})" for r in p.other_components]
-        lines.append("  also worked on: " + ", ".join(parts))
+        lines.append(f"  also worked on{' (all history)' if timed else ''}: " + ", ".join(parts))
     for c in p.recent_commits[:RECENT_COMMITS_IN_PROFILE]:
-        lines.append(f"  recent: [{_commit_tag(reg, c)}] {_date(c.committed_at)} {clip(llm_safe(c.message), TITLE_CHARS)}")
+        lines.append(f"  recent{' (in the period)' if timed else ''}: [{_commit_tag(reg, c)}] {_date(c.committed_at)} "
+                     f"{clip(llm_safe(c.message), TITLE_CHARS)}")
     if p.other_matches:
         others = ", ".join(_person(reg, m) for m in p.other_matches)
         lines.append(f"  Note: the name lookup also matched {others}. Mention this ambiguity.")
@@ -383,21 +406,28 @@ def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
     return groups
 
 
-def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher) -> list[_Section]:
+def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher,
+              period=None, earlier_commit_hits=()) -> list[_Section]:
     """All sections in priority order: people first, raw query rows last."""
     sections: list[_Section] = []
     if profile:
-        sections.append(_Section("profile", "profile", lambda reg: render_profile_header(), [profile], render_profile))
+        sections.append(_Section("profile", "profile", lambda reg: render_profile_header(period), [profile], render_profile))
     for key, rows in _group_by_component(experts).items():
-        sections.append(_Section("experts", "expert", lambda reg, k=key: render_experts_header(reg, k), rows, render_expert))
+        sections.append(_Section("experts", "expert", lambda reg, k=key: render_experts_header(reg, k, period),
+                                 rows, render_expert))
     for key, rows in _group_by_component(contributors).items():
         sections.append(_Section("contributors", "contributor",
-                                 lambda reg, k=key, n=len(rows): render_contributors_header(reg, k, n),
+                                 lambda reg, k=key, n=len(rows): render_contributors_header(reg, k, n, period),
                                  rows, render_contributor))
     if pr_hits:
-        sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic), list(pr_hits), render_pr))
+        sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic, period),
+                                 list(pr_hits), render_pr))
     if commit_hits:
-        sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic), list(commit_hits), render_commit))
+        sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic, period),
+                                 list(commit_hits), render_commit))
+    if earlier_commit_hits:  # named "commits" too, so they appear in the graph like any matching commit
+        sections.append(_Section("commits", "commit", lambda reg: render_earlier_commits_header(topic),
+                                 list(earlier_commit_hits), render_commit))
     if cypher is not None:
         header = lambda reg: render_query_header(cypher)  # noqa: E731
         if not cypher.ok:
@@ -428,6 +458,8 @@ def assemble_context(
     commit_hits: Iterable[CommitHit] = (),
     cypher: QueryResult | None = None,
     notes: Iterable[str] = (),
+    period: str | None = None,
+    earlier_commit_hits: Iterable[CommitHit] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> AssembledContext:
     """Turn retrieval results into tagged text + citation table, within `max_chars`.
@@ -435,6 +467,10 @@ def assemble_context(
     `notes` are caveats for the LLM (e.g. a time limit that could not be
     applied). They come first, are never cut, carry no tags, and their space is
     set aside before the data is added. Notes alone do not count as data.
+
+    `period` ("2026-05-12 to today") names the time limit the searches kept to, in
+    their headings. `earlier_commit_hits` are the latest matches from outside it,
+    given when nothing inside it matched, under their own heading.
 
     Sections are filled in priority order (profile, experts, contributors, PRs,
     commits, query rows), items in the order given (callers pass most relevant
@@ -454,7 +490,8 @@ def assemble_context(
     def fits(candidate: list[list[str]], reserve: int = 0) -> bool:
         return len(_join(candidate)) + reserve <= data_budget
 
-    for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher):
+    for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher,
+                             period, list(earlier_commit_hits)):
         section_mark = reg.checkpoint()
         lines = [section.header(reg)]
         shown = 0

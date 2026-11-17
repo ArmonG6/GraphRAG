@@ -146,9 +146,9 @@ class ContributorProfile(BaseModel):
     contributor: ContributorRef
     first_active: datetime | None = None
     last_active: datetime | None = None
-    commit_count: int = Field(default=0, ge=0, description="Non-excluded commits across all components.")
-    pr_count: int = Field(default=0, ge=0, description="Pull requests opened.")
-    review_count: int = Field(default=0, ge=0, description="Reviews submitted.")
+    commit_count: int = Field(default=0, ge=0, description="Non-excluded commits across all components (in the time limit, if one was given).")
+    pr_count: int = Field(default=0, ge=0, description="Pull requests opened (in the time limit, if one was given).")
+    review_count: int = Field(default=0, ge=0, description="Reviews submitted (in the time limit, if one was given).")
     top_components: list[ExpertRow] = Field(default_factory=list, description="Components this person is an expert in, most relevant first.")
     other_components: list[ContributorRow] = Field(
         default_factory=list,
@@ -158,7 +158,12 @@ class ContributorProfile(BaseModel):
         default_factory=list,
         description='Other names they appear under, e.g. git author names on their commits ("Preslav Mihaylov").',
     )
-    recent_commits: list[CommitRef] = Field(default_factory=list, description="Latest non-excluded commits, newest first.")
+    period_components: list[ContributorRow] | None = Field(
+        default=None,
+        description="Only with a time limit: the components they changed or reviewed in it, with its counts, "
+                    "most active first. None when no time limit was given.",
+    )
+    recent_commits: list[CommitRef] = Field(default_factory=list, description="Latest non-excluded commits, newest first (in the time limit, if one was given).")
     other_matches: list[ContributorRef] = Field(
         default_factory=list,
         description="Other contributors whose name also matched the lookup. Non-empty means the name was ambiguous.",

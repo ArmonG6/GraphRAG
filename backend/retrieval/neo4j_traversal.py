@@ -9,9 +9,14 @@ Contributor nodes are User nodes (people with a GitHub account: name, login) and
 (git authors without one: name), both with the contributor_id the search uses. Profiles also
 follow (:Contributor)-[:AUTHORED]->(:Commit). Every query is read-only and takes its values
 as parameters.
+
+The stored counts cover all history. With a time limit, the lookups count from the commits and
+reviews themselves instead (ACTIVITY_IN_PERIOD), the same way ingestion/expertise.py does: with
+no dates, that query gives exactly the stored counts.
 """
 
 import logging
+from datetime import date
 from typing import Any
 
 from neo4j import READ_ACCESS, Driver
@@ -21,6 +26,7 @@ from retrieval.components import changes_with_everything, match_component
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 from retrieval.neo4j_search import to_commit_ref, to_datetime
 from retrieval.people import match_rank
+from retrieval.period import start_of
 
 TOP_COMPONENTS_IN_PROFILE = 5
 RECENT_COMMITS_IN_PROFILE = 5
@@ -81,6 +87,7 @@ ORDER BY key
 RECENT_COMMITS = """
 MATCH (:Contributor {contributor_id: $id})-[:AUTHORED]->(c:Commit)-[:IN]->(r:Repository)
 WHERE COUNT { (c)-[:PARENT]->() } <= 1
+  AND ($since IS NULL OR c.committed_at >= $since) AND ($until IS NULL OR c.committed_at < $until)
 WITH c, r ORDER BY c.committed_at DESC LIMIT $limit
 OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
 OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
@@ -90,6 +97,52 @@ RETURN c.sha AS sha, r.full_name AS repo, c.message AS message, c.llm_summary AS
        c.author_name AS author_name, c.author_email AS author_email,
        u.pg_id AS user_id, u.login AS login, u.name AS user_name, u.type AS user_type, paths
 ORDER BY committed_at DESC
+"""
+
+# Activity inside a period, per person and component, counted the way ingestion/expertise.py counts
+# it: commits (not merges) that changed the component's files, with the lines they changed there;
+# and pull requests by someone else they reviewed that changed it (through the pull request's merge
+# commit), once per pull request, dated by their latest review. $key limits it to one component and
+# $id to one person; with no dates it gives the stored all-history counts exactly.
+ACTIVITY_IN_PERIOD = f"""
+CALL () {{
+  MATCH (p:Contributor)-[:AUTHORED]->(c:Commit)-[m:MODIFIES]->(:File)-[:BELONGS_TO]->(comp:Component)
+  WHERE ($key IS NULL OR comp.component_key = $key) AND ($id IS NULL OR p.contributor_id = $id)
+    AND count {{ (c)-[:PARENT]->() }} <= 1
+    AND ($since IS NULL OR c.committed_at >= $since) AND ($until IS NULL OR c.committed_at < $until)
+  RETURN p, comp, count(DISTINCT c) AS commits, sum(coalesce(m.additions, 0) + coalesce(m.deletions, 0)) AS lines,
+         0 AS reviews, max(c.committed_at) AS last
+  UNION ALL
+  MATCH (p:Contributor)-[r:REVIEWED]->(pr:PullRequest)-[:MERGED_AS]->(:Commit)-[:MODIFIES]->(:File)-[:BELONGS_TO]->(comp:Component)
+  WHERE ($key IS NULL OR comp.component_key = $key) AND ($id IS NULL OR p.contributor_id = $id)
+    AND NOT (p)-[:OPENED]->(pr)
+  WITH p, comp, pr, max(coalesce(r.submitted_at, pr.created_at)) AS at
+  WHERE ($since IS NULL OR at >= $since) AND ($until IS NULL OR at < $until)
+  RETURN p, comp, 0 AS commits, 0 AS lines, count(pr) AS reviews, max(at) AS last
+}}
+WITH p, comp, sum(commits) AS commit_count, sum(lines) AS lines_changed, sum(reviews) AS review_count,
+     max(last) AS last_active
+RETURN comp.component_key AS key, {_PERSON}, commit_count, lines_changed, review_count, last_active
+ORDER BY commit_count + review_count DESC, lines_changed DESC, key, contributor_id
+"""
+
+# One person's totals inside a period, as the stored ones are counted (see PERSON_* in
+# ingestion/expertise.py): commits that aren't merges, pull requests opened, and pull requests by
+# someone else they reviewed, once each, dated by their latest review.
+PERSON_TOTALS_IN_PERIOD = """
+MATCH (p:Contributor {contributor_id: $id})
+OPTIONAL MATCH (p)-[:AUTHORED]->(c:Commit)
+  WHERE count { (c)-[:PARENT]->() } <= 1
+    AND ($since IS NULL OR c.committed_at >= $since) AND ($until IS NULL OR c.committed_at < $until)
+WITH p, count(DISTINCT c) AS commit_count
+OPTIONAL MATCH (p)-[:OPENED]->(o:PullRequest)
+  WHERE ($since IS NULL OR o.created_at >= $since) AND ($until IS NULL OR o.created_at < $until)
+WITH p, commit_count, count(DISTINCT o) AS pr_count
+OPTIONAL MATCH (p)-[r:REVIEWED]->(pr:PullRequest) WHERE NOT (p)-[:OPENED]->(pr)
+WITH commit_count, pr_count, pr, max(coalesce(r.submitted_at, pr.created_at)) AS at
+RETURN commit_count, pr_count,
+       count(CASE WHEN pr IS NOT NULL AND ($since IS NULL OR at >= $since) AND ($until IS NULL OR at < $until)
+             THEN pr END) AS review_count
 """
 
 
@@ -152,12 +205,20 @@ def get_experts_for_component(component: str, limit: int = 5, *, driver: Driver 
     return [ExpertRow(**_activity(row, key), score=float(row.get("score") or 0.0)) for row in rows]
 
 
-def get_component_contributors(component: str, *, driver: Driver | None = None) -> list[ContributorRow]:
-    """Everyone with commits or reviews in the component, most active first; bots flagged."""
+def get_component_contributors(component: str, *, since: date | None = None, until: date | None = None,
+                               driver: Driver | None = None) -> list[ContributorRow]:
+    """Everyone with commits or reviews in the component, most active first; bots flagged.
+
+    With `since` and/or `until`, only activity in that period is counted, and only people with
+    some are listed.
+    """
     key = resolve_component_key(component, driver=driver)
     if key is None:
         return []
-    return [ContributorRow(**_activity(row, key)) for row in _read(driver, CONTRIBUTORS, key=key)]
+    if since is None and until is None:
+        return [ContributorRow(**_activity(row, key)) for row in _read(driver, CONTRIBUTORS, key=key)]
+    rows = _read(driver, ACTIVITY_IN_PERIOD, key=key, id=None, since=start_of(since), until=start_of(until))
+    return [ContributorRow(**_activity(row, key)) for row in rows]
 
 
 def split_components(rows: list[dict[str, Any]]) -> tuple[list[ExpertRow], list[ContributorRow]]:
@@ -176,11 +237,15 @@ def split_components(rows: list[dict[str, Any]]) -> tuple[list[ExpertRow], list[
     return experts[:TOP_COMPONENTS_IN_PROFILE], others[:TOP_COMPONENTS_IN_PROFILE]
 
 
-def get_contributor_activity(name: str, *, driver: Driver | None = None) -> ContributorProfile | None:
+def get_contributor_activity(name: str, *, since: date | None = None, until: date | None = None,
+                             driver: Driver | None = None) -> ContributorProfile | None:
     """One person's profile: totals, top components and recent commits. None if nobody matches.
 
     The name can be their GitHub name, login, or a git author name on their commits. When it
     fits more than one person, the best match is profiled and the rest are in other_matches.
+
+    With `since` and/or `until`, the totals, recent commits and period_components cover only that
+    period; their expertise and first and last active dates still cover all history.
     """
     query = (name or "").strip().lstrip("@").lower()
     if not query:
@@ -201,19 +266,27 @@ def get_contributor_activity(name: str, *, driver: Driver | None = None) -> Cont
     if others:
         log.info("   also matched: %s", ", ".join(o.display_name for o in others))
 
+    dates = {"since": start_of(since), "until": start_of(until)}
     components = _read(driver, PERSON_COMPONENTS, id=person.contributor_id)
-    commits = _read(driver, RECENT_COMMITS, id=person.contributor_id, limit=RECENT_COMMITS_IN_PROFILE)
+    commits = _read(driver, RECENT_COMMITS, id=person.contributor_id, limit=RECENT_COMMITS_IN_PROFILE, **dates)
     expert_in, worked_on = split_components(components)
     known = {person.display_name.lower(), (person.github_login or "").lower()}
+    totals, in_period = best, None
+    if since is not None or until is not None:
+        [totals] = _read(driver, PERSON_TOTALS_IN_PERIOD, id=person.contributor_id, **dates)
+        rows = _read(driver, ACTIVITY_IN_PERIOD, key=None, id=person.contributor_id, **dates)
+        in_period = sorted((ContributorRow(**_activity(row, row["key"])) for row in rows),
+                           key=lambda r: changes_with_everything(r.component_key))[:TOP_COMPONENTS_IN_PROFILE]
     return ContributorProfile(
         contributor=person,
         first_active=to_datetime(best.get("first_active")),
         last_active=to_datetime(best.get("last_active")),
-        commit_count=int(best["commit_count"]),
-        pr_count=int(best["pr_count"]),
-        review_count=int(best["review_count"]),
+        commit_count=int(totals["commit_count"]),
+        pr_count=int(totals["pr_count"]),
+        review_count=int(totals["review_count"]),
         top_components=expert_in,
         other_components=worked_on,
+        period_components=in_period,
         other_names=sorted({alias for alias in best["aliases"] if alias.lower() not in known}),
         recent_commits=[ref for ref in map(to_commit_ref, commits) if ref is not None],
         other_matches=others,

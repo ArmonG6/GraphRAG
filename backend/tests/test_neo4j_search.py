@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from neo4j import READ_ACCESS
@@ -163,6 +163,23 @@ def test_model_mismatch_is_an_error():
         search([a_row(embedding_model="openai/text-embedding-3-small")])
 
 
+def test_a_time_limit_scores_every_commit_and_keeps_clear_matches_in_the_period():
+    hits, driver = search([a_row()], since=date(2026, 5, 12))
+    [(query, params)] = driver.calls
+    assert "VECTOR INDEX" not in query                    # the index only finds the closest from all history
+    assert "vector.similarity.cosine(c.embedding, $vector)" in query
+    assert "(best + typical) / 2 AS bar" in query and "WHERE score >= bar" in query
+    assert "count { (c)-[:PARENT]->() } <= 1" in query    # merge commits still skipped
+    assert params["since"] == datetime(2026, 5, 12, tzinfo=timezone.utc) and params["until"] is None
+    assert driver.access_modes == [READ_ACCESS]
+    assert [h.sha[:7] for h in hits] == ["b2701e2"]
+
+
+def test_without_a_time_limit_the_vector_index_is_used():
+    _, driver = search([a_row()])
+    assert "VECTOR INDEX commit_embedding" in driver.calls[0][0] and "since" not in driver.calls[0][1]
+
+
 def test_empty_topic_never_queries():
     hits, driver = search([a_row()], topic="   ")
     assert hits == [] and driver.calls == []
@@ -180,21 +197,29 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
     monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
     calls = []
     monkeypatch.setattr(neo4j_search, "search_commits",
-                        lambda topic, repo=None, component=None, limit=10: calls.append((topic, repo, component, limit)) or [])
+                        lambda topic, repo=None, component=None, limit=10, since=None, until=None:
+                        calls.append((topic, repo, component, limit, since, until)) or [])
     monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
                         lambda component, repo=None: f"{REPO}:cache" if component == "the cache module" else None)
     monkeypatch.setattr(neo4j_traversal, "get_experts_for_component", lambda component, limit=5: ["expert", component, limit])
-    monkeypatch.setattr(neo4j_traversal, "get_component_contributors", lambda component: ["contributor", component])
-    monkeypatch.setattr(neo4j_traversal, "get_contributor_activity", lambda name: ["profile", name])
+    monkeypatch.setattr(neo4j_traversal, "get_component_contributors",
+                        lambda component, since=None, until=None: ["contributor", component, since, until])
+    monkeypatch.setattr(neo4j_traversal, "get_contributor_activity",
+                        lambda name, since=None, until=None: ["profile", name, since, until])
 
     # the search's component filter is matched like the lookups ("the cache module" -> its key)
     assert vector_search.search_commits_by_topic("caching", component="the cache module", limit=3) == []
     assert vector_search.search_commits_by_topic("caching", component="nothing like it") == []
-    assert calls == [("caching", None, f"{REPO}:cache", 3), ("caching", None, "nothing like it", 10)]
+    assert vector_search.search_commits_by_topic("caching", since=date(2026, 5, 1), until=date(2026, 6, 1)) == []
+    assert calls == [("caching", None, f"{REPO}:cache", 3, None, None), ("caching", None, "nothing like it", 10, None, None),
+                     ("caching", None, None, 10, date(2026, 5, 1), date(2026, 6, 1))]  # the time limit reaches Neo4j
     assert vector_search.search_prs_by_topic("caching") == []  # pull requests aren't in the graph yet
     assert traversal.get_experts_for_component("cache") == ["expert", "cache", 5]
-    assert traversal.get_component_contributors("cache") == ["contributor", "cache"]
-    assert traversal.get_contributor_activity("ada") == ["profile", "ada"]
+    assert traversal.get_component_contributors("cache") == ["contributor", "cache", None, None]
+    assert traversal.get_contributor_activity("ada") == ["profile", "ada", None, None]
+    # a time limit reaches the Neo4j lookups
+    assert traversal.get_component_contributors("cache", since=date(2026, 1, 1)) == ["contributor", "cache", date(2026, 1, 1), None]
+    assert traversal.get_contributor_activity("ada", until=date(2026, 1, 1)) == ["profile", "ada", None, date(2026, 1, 1)]
 
 
 def test_unknown_backend_is_rejected(monkeypatch):
@@ -216,3 +241,19 @@ def test_live_search_of_the_todocheck_graph(local_env, monkeypatch):
     assert any("apitoken" in h.message for h in hits)
     assert all(h.repo == REPO and 0 < h.similarity <= 1 for h in hits)
     assert any(f"{REPO}:issuetracker" in h.component_keys for h in hits)
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1" or os.environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="needs Neo4j with todocheck data and OpenRouter; set RUN_NEO4J_TESTS=1 and RUN_LIVE_TESTS=1")
+def test_live_search_inside_a_time_limit(local_env, monkeypatch):
+    from app.llm.embedding_provider import get_embedder
+    from retrieval.backend import get_graph_driver
+
+    driver, embedder = get_graph_driver(), get_embedder("openrouter")
+    # todocheck's Jira work is from 2021-2022; its only commits since 2026 are README sponsor banners,
+    # which must not count as matching just because they are the closest in that period.
+    assert search_commits("Jira authentication", since=date(2026, 1, 1), driver=driver, embedder=embedder) == []
+    hits = search_commits("Jira authentication", since=date(2022, 1, 1), until=date(2023, 1, 1),
+                          driver=driver, embedder=embedder)
+    assert hits and all(h.committed_at.year == 2022 for h in hits)
+    assert any("jira" in (h.summary or h.message).lower() for h in hits)
