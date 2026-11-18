@@ -15,6 +15,7 @@
 # you can run again without --sample and only the missing work is done.
 
 import argparse
+import os
 
 import ingest
 
@@ -23,6 +24,8 @@ SAMPLE_SIZE = 5
 
 def parse_args():
     ap = argparse.ArgumentParser(description="Ingest a GitHub repo into Postgres, then summarize commits with an LLM.")
+    ap.add_argument("--source", choices=("github", "jira", "both"),
+                     help="github | jira | both (default: INGEST_SOURCE, else both). Create tables with setup_db.py")
     ap.add_argument("--repo", help="owner/name, e.g. presmihaylov/todocheck (default: OWNER/REPO in ingest.py)")
     ap.add_argument("--since", help="only commits and PRs after this date, YYYY-MM-DD")
     ap.add_argument("--skip-prs", action="store_true", help="do not ingest pull requests, reviews and comments")
@@ -32,7 +35,15 @@ def parse_args():
 
 
 def main():
+    ingest.load_settings()
     args = parse_args()
+    source = (args.source or os.environ.get("INGEST_SOURCE") or "both").lower()
+    if source == "jira":
+        print("Source is jira: skipping GitHub ingestion. Jira loading is not implemented yet.")
+        return
+    if source == "both":
+        print("Note: Jira loading is not implemented yet; only GitHub is ingested.")
+
     limit = SAMPLE_SIZE if args.sample else None
 
     ingest.run(args.repo, args.since, limit, args.skip_prs)

@@ -227,6 +227,26 @@ psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT (SELECT count(*) FROM
   name did not match a single account. The raw `author_name` and `author_email` are kept so they
   can be matched later.
 
+## Sources: GitHub, Jira, or both
+
+Tables for each source are created by `setup_db.py`:
+
+| Source | File | Where the tables live |
+|---|---|---|
+| GitHub | `schema.sql` | `public` |
+| Jira | `jira_schema.sql` | `jira` schema |
+| Join | `jira_github_join.sql` | view `jira.user_github_commits` (email match) |
+
+```bash
+python setup_db.py --source jira          # or github, or both (the default)
+```
+
+Each file drops its own tables first, so reloading one source does not touch the other. The join view needs both schemas, so it is only created by `--source both`. Reloading `schema.sql` drops the join view too, so run `--source both` again afterwards.
+
+Pick the source for `run.py` with `--source github|jira|both` or `INGEST_SOURCE` in `backend/.env`. The flag wins. A Jira-only run skips the GitHub steps. There is no Jira loader yet, so only the tables exist.
+
+**Warning:** `setup_db.py` (and `schema.sql` by hand) wipes the GitHub tables, the same as before. Back up `rag_db` before reloading.
+
 ## Credit
 
 Commit mining uses PyDriller:
