@@ -349,6 +349,24 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.delete("/sources/{source_id}", status_code=204)
+def remove_source(source_id: int) -> None:
+    """
+    Forget a source: the row in public.sources goes, the ingested data does not. Reload the
+    schema (or delete the rows) to drop that too.
+    """
+    conn, _sources = _registry()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM sources WHERE id = %s RETURNING id", (source_id,))
+            removed = cur.fetchone()
+            conn.commit()
+    finally:
+        conn.close()
+    if removed is None:
+        raise HTTPException(status_code=404, detail=f"No source with id {source_id}.")
+
+
 @app.post("/sources/{source_id}/ingest", response_model=IngestJob, status_code=202)
 def start_ingest(source_id: int, enrich: bool = False) -> IngestJob:
     """

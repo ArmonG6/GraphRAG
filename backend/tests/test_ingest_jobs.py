@@ -186,6 +186,9 @@ def test_only_so_many_ingestions_run_at_once():
 # --- The endpoints -------------------------------------------------------------------
 
 class FakeCursor:
+    def execute(self, sql, params=None):
+        pass
+
     def __enter__(self):
         return self
 
@@ -264,6 +267,45 @@ def test_enrich_is_opt_in(stub, monkeypatch):
     assert asked["enrich"] is False
     stub.post("/sources/5/ingest?enrich=true")
     assert asked["enrich"] is True
+
+
+def test_a_source_can_be_removed(stub, monkeypatch):
+    calls = []
+
+    class DeletingCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            calls.append((" ".join(sql.split()), params))
+
+        def fetchone(self):
+            return (5,)  # RETURNING id: the row existed
+
+    class DeletingConn(FakeConn):
+        def cursor(self):
+            return DeletingCursor()
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(api, "_registry", lambda: (DeletingConn(), FakeRegistry([])))
+
+    assert stub.delete("/sources/5").status_code == 204
+    assert calls and calls[-1][1] == (5,)
+
+
+def test_removing_a_source_that_is_not_there_is_a_404(stub, monkeypatch):
+    class EmptyCursor(FakeCursor):
+        def fetchone(self):
+            return None
+
+    class EmptyConn(FakeConn):
+        def cursor(self):
+            return EmptyCursor()
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(api, "_registry", lambda: (EmptyConn(), FakeRegistry([])))
+    assert stub.delete("/sources/99").status_code == 404
 
 
 def test_the_jobs_endpoint_lists_what_is_running(stub):
