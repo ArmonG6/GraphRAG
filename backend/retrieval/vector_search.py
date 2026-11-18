@@ -135,7 +135,7 @@ def search_prs_by_topic(
         if component:  # "the issue tracker subsystem" -> its component key, as the expert lookups do
             component = resolve_component_key(component, repo) or component
         return neo4j_search.search_prs(topic, repo=repo, component=component, limit=limit,
-                                       since=since, until=until)
+                                       repos=repos, since=since, until=until)
     valid, component_key = _scope(repo, component)
     if not valid:
         return []

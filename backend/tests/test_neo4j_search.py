@@ -301,7 +301,8 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
                         calls.append((topic, repo, component, limit, since, until)) or [])
     pr_calls = []
     monkeypatch.setattr(neo4j_search, "search_prs",
-                        lambda topic, repo=None, component=None, limit=10, since=None, until=None:
+                        lambda topic, repo=None, component=None, limit=10, since=None, until=None,
+                        repos=None:
                         pr_calls.append((topic, repo, component, limit, since, until)) or [])
     monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
                         lambda component, repo=None, repos=None:
@@ -395,3 +396,42 @@ def test_live_pull_request_search_inside_a_time_limit(local_env, monkeypatch):
                       driver=driver, embedder=embedder)
     assert hits and all(h.created_at.year == 2022 for h in hits)
     assert {174, 198} <= {h.number for h in hits}
+
+
+def test_a_missing_vector_index_answers_nothing_instead_of_failing():
+    """#22 added a pull-request index; a graph built before it must not sink every question."""
+    from neo4j.exceptions import ClientError
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_read(self, work):
+            raise ClientError("22N69: The index 'pull_request_embedding' does not exist.")
+
+    class Driver:
+        def session(self, default_access_mode=None):
+            return Session()
+
+    assert neo4j_search.search_prs("login page", driver=Driver(), embedder=FakeEmbedder()) == []
+
+
+def test_the_pull_request_search_keeps_to_the_selected_repositories():
+    from retrieval import vector_search
+
+    seen = {}
+    import pytest
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(vector_search, "use_neo4j", lambda: True)
+    monkey.setattr(neo4j_search, "search_prs",
+                   lambda topic, **kwargs: seen.update(kwargs) or [])
+    try:
+        vector_search.search_prs_by_topic("login", repos=["acme/shop"])
+    finally:
+        monkey.undo()
+
+    assert seen["repos"] == ["acme/shop"]

@@ -22,6 +22,7 @@ from typing import Any, Sequence
 
 from langchain_core.embeddings import Embeddings
 from neo4j import READ_ACCESS, Driver
+from neo4j.exceptions import ClientError
 
 from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME, PR_INDEX_NAME
@@ -270,8 +271,16 @@ def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[
     }
     if timed:
         query, params = queries[1], params | {"since": start_of(since), "until": start_of(until)}
-    with driver.session(default_access_mode=READ_ACCESS) as session:
-        rows = session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
+    try:
+        with driver.session(default_access_mode=READ_ACCESS) as session:
+            rows = session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
+    except ClientError as error:
+        if _missing_index(error):
+            # A graph from before the index existed, or one the setup has not seen: no hits is
+            # the honest answer, not a failed question.
+            log.warning("   no %s vector index in the graph yet; run python -m ingestion.neo4j_setup", what)
+            return []
+        raise
     kind = "search inside the time limit" if timed else "vector search"
     log.info("   Neo4j %s of %s: %d candidates (%.2fs)", kind, what, len(rows), time.perf_counter() - start)
 
@@ -284,6 +293,12 @@ def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[
             "(python -m ingestion.embed_summaries --redo)."
         )
     return rows
+
+
+def _missing_index(error: Exception) -> bool:
+    """True for "this graph has no such vector index", which is a setup step, not a failure."""
+    message = str(error).lower()
+    return "index" in message and ("does not exist" in message or "indexnotfound" in message)
 
 
 def _in_folder(hits: list, folder: str | None) -> list:
