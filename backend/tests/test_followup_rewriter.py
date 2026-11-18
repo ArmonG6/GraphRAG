@@ -114,12 +114,68 @@ def test_example_replies_are_valid_and_one_shows_a_question_kept_as_is():
     messages = build_messages(FOLLOW_UP, recent_turns(HISTORY))
     for (_, question, rewritten), human, ai in zip(EXAMPLES, messages[1:-1:2], messages[2:-1:2]):
         assert human.content.endswith(f"New question: {question}")
-        assert StandaloneQuestion.model_validate_json(ai.content).question == rewritten
+        reply = StandaloneQuestion.model_validate_json(ai.content)
+        assert reply.question == rewritten
+        assert reply.points_back == (question != rewritten)  # a question kept as asked points back to nothing
     assert any(question == rewritten for _, question, rewritten in EXAMPLES)
+
+
+def test_a_question_that_points_back_to_nothing_is_kept_whatever_the_rewrite():
+    # the model judged it a new subject but "helped" anyway: the code keeps the question as asked
+    added = StandaloneQuestion(points_back=False, question="Who reviewed the GitLab work on Jira in 2022?")
+    llm = FakeChatModel(responses=[added.model_dump_json()])
+    assert rewrite_followup("Who reviewed the Gitlab work?", HISTORY, llm) == "Who reviewed the Gitlab work?"
+
+
+def test_points_back_is_decided_before_the_rewrite():
+    assert list(StandaloneQuestion.model_fields) == ["points_back", "question"]
 
 
 def test_examples_use_made_up_names_and_no_tags():
     text = " ".join([t.content for turns, _, _ in EXAMPLES for t in turns] + [q + " " + r for _, q, r in EXAMPLES])
     assert "[" not in text
-    for real in ("Pres", "Mihaylov", "mehdy", "todocheck", "checker"):
+    for real in ("Pres", "Mihaylov", "mehdy", "todocheck", "checker", "Jira", "GitLab"):
         assert real not in text
+
+
+def test_a_question_naming_its_own_subject_is_kept_even_after_a_time_limited_one():
+    from app.llm.prompts.followup_rewriter import SYSTEM_PROMPT
+
+    assert "never add a topic, person or time limit the new question doesn't point back to" in SYSTEM_PROMPT
+    # an example where an earlier question had a time limit and the new one is kept as asked
+    assert any(question == rewritten and any("2022" in t.content for t in turns)
+               for turns, question, rewritten in EXAMPLES)
+
+
+# --- Optional: the real LLM (tiny OpenRouter cost) -----------------------------------------
+
+LIVE_HISTORY = [  # from a real chat, the answers shortened
+    Turn("user", "who knpws Jira Authentication?"),
+    Turn("assistant", "Pres Mihaylov knows Jira authentication best: Pres authored most of the matching changes. "
+                      "mehdy reviewed the API token authentication pull request, and Jasper-Ben approved the pre-v9 "
+                      "JIRA server pull request and fixed the Jira URL validation regexes in a 2022 commit."),
+    Turn("user", "Who worked on Jira Authentication in 2022?"),
+    Turn("assistant", "In 2022, Pres Mihaylov authored all three matching pull requests: adding support for Jira "
+                      "servers prior to v9, adding the Jira API token to the CI test environment, and implementing "
+                      "API token authentication for the Jira issue tracker. Jasper-Ben approved the pull request for "
+                      "pre-v9 Jira server support and made a commit fixing URL validation regexes for Jira, GitLab, "
+                      "and Redmine issue trackers. mehdy reviewed the API token authentication pull request."),
+]
+
+
+@pytest.mark.skipif(__import__("os").environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="calls the real LLM; set RUN_LIVE_TESTS=1")
+@pytest.mark.parametrize("question, check", [
+    # mentioned in passing in the answer, but a new subject: kept as asked (it once gained
+    # "related to Jira Authentication in 2022")
+    ("Who reviewed the Gitlab issue tracker work?",
+     lambda rewritten: "jira" not in rewritten.lower() and "2022" not in rewritten),
+    # real follow-ups still get their topic and person
+    ("What about in 2021?", lambda rewritten: "jira" in rewritten.lower() and "2021" in rewritten),
+    ("and who reviewed his commits?", lambda rewritten: "Pres Mihaylov" in rewritten),
+])
+def test_live_rewrite_keeps_new_subjects_and_fills_in_follow_ups(local_env, question, check):
+    from app.llm.llm_provider import get_chat_model
+
+    rewritten = rewrite_followup(question, LIVE_HISTORY, get_chat_model())
+    assert check(rewritten), rewritten

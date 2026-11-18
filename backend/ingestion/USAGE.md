@@ -11,12 +11,13 @@ All commands below are run from this folder (`backend/ingestion/`).
 | `schema.sql` | Creates the tables. **Drops existing tables first**, so running it wipes the data. |
 | `ingest.py` | Pulls commits, parents, files and patches (PyDriller) plus users, contributors, commit-to-account links and pull requests with their commits, reviews and comments (GitHub API). Also matches commits with no linked GitHub account to the right person by author name. |
 | `enrich.py` | Fills `commits.llm_data` with an LLM summary, task, category, priority and skills for every commit where it is still NULL. |
-| `embed_commits.py` | Embeds each commit's LLM summary for topic search and stores it in `commits.embedding`. Commits without a summary wait for `enrich.py`. Run from `backend/`: `python -m ingestion.embed_commits` (`--dry-run` shows the plan at no cost). |
+| `summarize_prs.py` | Fills `pull_requests.llm_data` with the same summary fields as `enrich.py` writes for commits, from each pull request's title, description, its author's own comments and, if merged, its files and the summaries of the commits it became. Reviews are left out, as for commits. Run from `backend/` after `enrich.py`: `python -m ingestion.summarize_prs` (`--dry-run` shows one prompt at no cost, `--limit` does a few). |
+| `embed_summaries.py` | Embeds the LLM summaries of commits and pull requests for topic search, into their `embedding` columns. Rows without a summary wait for `enrich.py` (commits) or `summarize_prs.py` (pull requests). Run from `backend/`: `python -m ingestion.embed_summaries` (`--dry-run` shows the plan at no cost, `--only commits` or `--only prs` does just one). |
 | `sync_github_graph.py` | The graph loader: copies users, repositories, commits, files and pull requests (with their reviews and comments) from Postgres into Neo4j. Safe to re-run. Run from `backend/`: `python ingestion/sync_github_graph.py` (`--dry-run` shows the counts, `--only` runs some steps, `--wipe` deletes everything in Neo4j first, expertise included). |
 | `seed_data.sql` | Demo data for testing the graph loader, on ids from 9,000,001 so it can't collide with real data. Run it after `schema.sql`. |
-| `neo4j_setup.py` | Creates and checks the Neo4j vector index on the commit embeddings, after the graph is loaded. Run from `backend/`: `python -m ingestion.neo4j_setup`. |
+| `neo4j_setup.py` | Creates and checks the Neo4j vector indexes on the commit and pull request embeddings, after the graph is loaded. Run from `backend/`: `python -m ingestion.neo4j_setup`. |
 | `expertise.py` | Scores who knows each component (top-level folder, or "(root)") from commits and reviews of other people's pull requests, and writes the components, scores and authors without a GitHub account into Neo4j. Run from `backend/` after the graph loader: `python -m ingestion.expertise` (`--report` prints the scores, `--dry-run` shows what would be written). |
-| `migrations/` | Changes for databases that already hold data. `001_add_commit_embeddings.sql` adds the embedding columns without dropping anything. |
+| `migrations/` | Changes for databases that already hold data. `001_add_commit_embeddings.sql` and `002_add_pull_request_embeddings.sql` add the embedding columns to commits and pull requests without dropping anything. Each is safe to run more than once. |
 
 ## One-time setup
 

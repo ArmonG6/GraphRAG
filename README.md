@@ -15,17 +15,17 @@ GitHub repo -> ingestion (Postgres) -> LLM summaries -> embeddings -> graph load
 ```
 
 1. **Ingest** commits, file changes, diffs and contributors into PostgreSQL.
-2. **Enrich** each commit with an LLM summary, component, category, priority and skills.
-3. **Embed** each commit's summary as a vector, so topics can be searched by meaning.
-4. **Load** the data into a Neo4j graph (users, repositories, commits, files and their relationships),
-   with a vector index on the commit embeddings.
+2. **Enrich** each commit and pull request with an LLM summary, component, category, priority and skills.
+3. **Embed** each summary as a vector, so topics can be searched by meaning.
+4. **Load** the data into a Neo4j graph (users, repositories, commits, pull requests, files and their
+   relationships), with vector indexes on the commit and pull request embeddings.
 5. **Answer** questions through a chat interface that retrieves from the graph and the database.
 
 ## Repository layout
 
 | Folder | Contents |
 |--------|----------|
-| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, commit embeddings and the Neo4j vector index. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
+| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, embeddings and the Neo4j vector indexes. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
 | `backend/retrieval/` | Reads the data: read-only Cypher runner, topic search over the commit embeddings and graph traversal over Neo4j. Answers from stub data unless `RETRIEVAL_BACKEND=neo4j`. |
 | `backend/app/` | LLM agent steps: query classification, context assembly and answer generation with citation checking. |
 | `backend/tests/` | Tests for retrieval and the LLM steps. |
@@ -92,12 +92,15 @@ For a complete setup from scratch, with every command, see
 1. Copy `backend/.env.example` to `backend/.env` and fill it in (`backend/.env` is git-ignored).
 2. Ingest and enrich the repo (see [Getting started](#getting-started)). A database created before
    the embedding columns existed gets them from
-   `backend/ingestion/migrations/001_add_commit_embeddings.sql`, which drops nothing.
-3. From `backend/`, embed each commit's summary (add `--dry-run` first to see what it would do, at no cost):
+   `backend/ingestion/migrations/001_add_commit_embeddings.sql` and
+   `002_add_pull_request_embeddings.sql`, which drop nothing.
+3. From `backend/`, summarize the pull requests, then embed the commit and pull request summaries
+   (add `--dry-run` to either first to see what it would do, at no cost):
    ```
-   python -m ingestion.embed_commits
+   python -m ingestion.summarize_prs
+   python -m ingestion.embed_summaries
    ```
-4. Load the data into Neo4j with the graph loader, then create and check the vector index, and
+4. Load the data into Neo4j with the graph loader, then create and check the vector indexes, and
    score who knows each component:
    ```
    python ingestion/sync_github_graph.py

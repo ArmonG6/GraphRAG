@@ -8,7 +8,7 @@ GitHub repo -> Postgres -> LLM summaries -> embeddings -> Neo4j -> chat API -> c
 ```
 
 The example repository is `presmihaylov/todocheck` (about 180 commits). The first run takes about
-30 minutes, mostly downloads and waiting for summaries, and costs about 7 cents of OpenRouter credit.
+30 minutes, mostly downloads and waiting for summaries, and costs about 10 cents of OpenRouter credit.
 
 Where PowerShell (Windows) and bash (macOS, Linux, Codespaces) need different commands, both are
 shown. Run commands from the repository's root folder unless a step says otherwise.
@@ -130,18 +130,31 @@ On Windows, the ingest may print a `PermissionError` about a temporary folder en
 `todocheck`. It's harmless: the library that reads the git history couldn't delete its temporary
 copy of the repository, and everything was still stored.
 
-### Embed, load into Neo4j and index
+### Summarize the pull requests
 
 From `backend`:
 
 ```
 cd ..
-python -m ingestion.embed_commits --dry-run
-python -m ingestion.embed_commits
+python -m ingestion.summarize_prs --dry-run
+python -m ingestion.summarize_prs
 ```
 
-The dry run shows what would be embedded, at no cost. Commits without a summary are skipped and
-counted, so run the summaries first.
+The dry run shows how many pull requests are waiting and the prompt for the first one, at no cost.
+Run it after the commit summaries: a merged pull request's prompt includes the summary of the
+commit it became. Like the commit summaries, it only does the pull requests still missing one.
+
+### Embed, load into Neo4j and index
+
+Still from `backend`:
+
+```
+python -m ingestion.embed_summaries --dry-run
+python -m ingestion.embed_summaries
+```
+
+This embeds the commit and pull request summaries. The dry run shows what would be embedded, at no
+cost. Rows without a summary are skipped and counted, so run the summaries first.
 
 Load the data into Neo4j with the graph loader, then index it and score it:
 
@@ -153,10 +166,10 @@ python -m ingestion.expertise
 
 The graph loader copies the users, repositories, commits, files and pull requests (with their
 reviews and comments) from Postgres into Neo4j; `--dry-run` shows the counts first, at no cost.
-`neo4j_setup` creates the vector index and reports how many commits are searchable. `expertise`
-scores who knows each component (each top-level folder, plus "(root)" for the files at the top of
-the repository) and writes the components, the scores and authors without a GitHub account into
-Neo4j. It costs nothing; `python -m ingestion.expertise --report` prints the scores instead. To see
+`neo4j_setup` creates the vector indexes and reports how many commits and pull requests are
+searchable. `expertise` scores who knows each component (each top-level folder, plus "(root)" for
+the files at the top of the repository) and writes the components, the scores and authors without a
+GitHub account into Neo4j. It costs nothing; `python -m ingestion.expertise --report` prints the scores instead. To see
 them in Neo4j Browser:
 
 ```
@@ -233,11 +246,12 @@ pytest
 ## 8. Day to day
 
 - **After restarting your computer:** `docker start rag_db graphrag-neo4j`.
-- **After new summaries or embeddings:** run `python -m ingestion.embed_commits`, then
-  `python ingestion/sync_github_graph.py --only commits`, so Neo4j gets the new vectors.
+- **After new summaries or embeddings:** run `python -m ingestion.embed_summaries`, then
+  `python ingestion/sync_github_graph.py --only commits,pull_requests`, so Neo4j gets the new vectors.
 - **After ingesting new commits or pull requests:** run the graph loader, then
   `python -m ingestion.expertise`, so the scores include them. Each run replaces the previous one.
-- **Costs on todocheck:** about 7 cents to summarize all 184 commits, under a hundredth of a cent
+- **Costs on todocheck:** about 7 cents to summarize all 184 commits, about 3 cents for the 141 pull
+  requests, under a hundredth of a cent
   to embed them, and about a tenth of a cent per chat question.
 
 ## 9. Troubleshooting
@@ -264,8 +278,10 @@ pytest
   docker exec rag_db psql -U postgres -d rag_db -c "UPDATE files SET path = replace(path, '\', '/') WHERE strpos(path, '\') > 0;"
   docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commit_files SET previous_filename = replace(previous_filename, '\', '/') WHERE strpos(previous_filename, '\') > 0;"
   ```
-- **`embed_commits` reports commits "waiting for a summary".** Run `python run.py` again; it
-  retries the summaries that failed.
+- **`embed_summaries` reports rows "waiting for a summary".** For commits, run `python run.py`
+  again; for pull requests, `python -m ingestion.summarize_prs`. Both retry the summaries that failed.
+- **`embed_summaries` says pull requests were skipped.** The database predates their embedding
+  columns: run `backend/ingestion/migrations/002_add_pull_request_embeddings.sql` once, then embed again.
 - **`docker run` says the name is already in use.** The container already exists, so start it with
   `docker start rag_db` or `docker start graphrag-neo4j` instead.
 - **A port is already in use (5433, 7474, 7687, 8000 or 5173).** Something else is running there,
