@@ -189,7 +189,9 @@ def _last_error(output: str) -> str | None:
         last = max(i for i, line in enumerate(lines) if line.startswith("Traceback"))
         after = [line.strip() for line in lines[last + 1:]
                  if not line.strip().startswith(("File \"", "^"))]
-        return (" ".join(after) if after else lines[-1].strip())[:300]
+        # The exception itself is the last line after the frames; the lines before it are
+        # the source that raised, which says nothing to a person reading a toast.
+        return _with_hint((after[-1] if after else lines[-1].strip())[:300])
 
     # The tail block: back to the last command echo ("$ ...") or a blank line.
     block = [lines[-1].strip()]
@@ -200,4 +202,25 @@ def _last_error(output: str) -> str | None:
     reason = max(block, key=len)
     if block[-1] != reason and len(block[-1]) <= 120:
         reason = f"{reason} {block[-1]}"
-    return reason[:300]
+    return _with_hint(reason[:300])
+
+
+# The failures people actually hit, and what to do about them. GitHub answers 404 for a
+# private repository it cannot see, which otherwise reads as "the repository is gone".
+HINTS = (
+    ("404 Client Error: Not Found for url: https://api.github.com/",
+     "GitHub cannot see that repository: it is private, or the owner/name is wrong. "
+     "Add GITHUB_TOKEN to backend/.env, with read access to it."),
+    ("403 Client Error: Forbidden for url: https://api.github.com/",
+     "GitHub refused the request: the token may lack access to the repository, or the "
+     "60-requests-an-hour anonymous limit is spent."),
+    ('No Jira site is configured',
+     "Add the site's settings to backend/.env: JIRA_SITES or JIRA_BASE_URL, with its email and token."),
+)
+
+
+def _with_hint(reason: str) -> str:
+    for marker, hint in HINTS:
+        if marker in reason:
+            return f"{reason[:220]} — {hint}"
+    return reason

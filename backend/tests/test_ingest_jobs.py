@@ -128,6 +128,25 @@ def test_the_reason_wins_over_the_closing_line_of_a_failed_source():
     assert job.error.endswith("re-run to continue.")
 
 
+def test_a_private_repository_says_what_to_do_about_it():
+    """GitHub answers 404 for a private repository it cannot see: the traceback hides that."""
+    stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "/repo/backend/ingestion/run.py", line 92, in main\n'
+        "    ingest.run(repo, args.since, limit, args.skip_prs)\n"
+        '  File "/repo/backend/ingestion/ingest.py", line 152, in gh_get\n'
+        "    r.raise_for_status()\n"
+        "requests.exceptions.HTTPError: 404 Client Error: Not Found for url: "
+        "https://api.github.com/repos/ArmonG6/GraphRAG\n"
+    )
+    job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=1, stderr=stderr)).start(9, "github", "a/b"))
+
+    # The exception, not the source lines of the traceback, and what to do next.
+    assert job.error.startswith("requests.exceptions.HTTPError: 404 Client Error")
+    assert "private" in job.error and "GITHUB_TOKEN" in job.error
+    assert "ingest.run(repo" not in job.error
+
+
 def test_a_step_with_no_message_says_what_exited():
     job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=3)).start(3, "jira", "s/ABC"))
 
