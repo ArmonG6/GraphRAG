@@ -97,6 +97,13 @@ _LUCENE_SPECIAL = re.compile(r'([+\-!(){}\[\]^"~*?:\\/])')
 # indexed text, so a question that names one is looked up directly rather than searched.
 ISSUE_KEY = re.compile(r"\b([A-Za-z][A-Za-z0-9_]{1,9})-(\d+)\b")
 
+# "sprint 2", "sprint #2": a sprint is a relationship, never text in the issue, so asking
+# what is in one has to go through IN_SPRINT instead of the word index.
+SPRINT_MENTION = re.compile(r"\bsprint\s*#?\s*(\d+)\b", re.IGNORECASE)
+
+# "What is sprint 2 looking like" is about the whole sprint, so list more than a search would.
+SPRINT_ISSUES_SHOWN = 25
+
 
 def issue_keys(text: str) -> list[str]:
     """The issue keys a question names, in the order they appear, without repeats."""
@@ -138,6 +145,36 @@ LIMIT $limit
 """
 
 
+# The issues of the sprint the question names, most useful first: open work before done.
+SPRINT_ISSUES = """
+MATCH (s:JiraSprint)-[:ON]->(b:JiraBoard)-[:FOR]->(p:JiraProject)
+WHERE ($projects IS NULL OR (p.site + '/' + p.key) IN $projects)
+  AND toLower(s.name) CONTAINS $sprint
+MATCH (i:JiraIssue)-[:IN_SPRINT]->(s)
+OPTIONAL MATCH (i)<-[:ASSIGNED_TO]-(a:JiraUser)
+OPTIONAL MATCH (a)-[:SAME_PERSON_AS]->(au:User)
+WITH i, p, s, a, head(collect(DISTINCT au.login)) AS assignee_login
+OPTIONAL MATCH (i)<-[:REPORTED]-(r:JiraUser)
+OPTIONAL MATCH (r)-[:SAME_PERSON_AS]->(ru:User)
+WITH i, p, s, a, assignee_login, r, head(collect(DISTINCT ru.login)) AS reporter_login
+RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
+       i.description AS description, i.status AS status, i.issue_type AS issue_type,
+       i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
+       i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
+       i.pg_id AS uid, 1.5 AS score, s.name AS sprint,
+       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+ORDER BY i.resolved_at IS NOT NULL, coalesce(i.updated_at, i.created_at) DESC, i.key
+LIMIT $limit
+"""
+
+
+def sprint_name(text: str) -> str | None:
+    """"what's sprint 2 looking like" -> "sprint 2", to match against the sprint's name."""
+    match = SPRINT_MENTION.search(text or "")
+    return f"sprint {match.group(1)}".lower() if match else None
+
+
 def _person(account_id, name, login) -> JiraPerson | None:
     if not account_id:
         return None
@@ -170,6 +207,7 @@ def to_issue_hit(row: dict) -> IssueHit | None:
         url=row.get("url"),
         score=float(row.get("score") or 0.0),
         relation=(row.get("relation") or "").lower() or None,
+        sprint=row.get("sprint") or None,
     )
 
 
@@ -243,6 +281,25 @@ def search_issues(
             raise
         found = [hit for hit in map(to_issue_hit, rows) if hit is not None]
         log.info("   Jira issues named by key: %s", [hit.key for hit in found])
+
+    # "What is sprint 2 looking like?" names a sprint, not a subject: its issues are the answer.
+    sprint = sprint_name(topic)
+    if sprint:
+        limit = max(limit, SPRINT_ISSUES_SHOWN)
+        try:
+            with driver.session(default_access_mode=READ_ACCESS) as session:
+                rows = session.execute_read(
+                    lambda tx: [record.data() for record in tx.run(
+                        SPRINT_ISSUES, sprint=sprint, projects=projects or None, limit=max(1, limit))])
+        except Exception as error:  # noqa: BLE001 - a graph without the Jira projection is not a failure
+            if _no_jira(error):
+                return found[:limit]
+            raise
+        in_sprint = [hit for hit in map(to_issue_hit, rows) if hit is not None]
+        if in_sprint:
+            log.info("   Jira issues in %s: %d", sprint, len(in_sprint))
+            seen = {hit.issue_key for hit in found}
+            found += [hit for hit in in_sprint if hit.issue_key not in seen]
 
     query = lucene_query(topic)
     if not query or len(found) >= limit:

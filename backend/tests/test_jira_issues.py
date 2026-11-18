@@ -401,3 +401,60 @@ def test_the_key_lookup_respects_the_selected_jira_projects():
 
     # The key lookup is limited like the word search: a hidden project cannot be quoted.
     assert seen["params"]["projects"] == [f"{SITE}/SCRUM"]
+
+
+# --- Sprints ------------------------------------------------------------------------
+
+def test_a_sprint_is_recognised_in_the_question():
+    assert neo4j_issues.sprint_name("whats sprint 2 looking like") == "sprint 2"
+    assert neo4j_issues.sprint_name("how is Sprint #11 going") == "sprint 11"
+    assert neo4j_issues.sprint_name("sprint planning notes") is None  # no number, no sprint
+
+
+def test_a_sprint_question_returns_the_issues_in_that_sprint():
+    """The sprint is a relationship, so no word search over issue text could find it."""
+    queries = []
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_read(self, work):
+            return work(self)
+
+        def run(self, cypher, **params):
+            queries.append(cypher)
+            if "IN_SPRINT" in cypher:
+                return [Record(a_row())]
+            return []
+
+    class Record:
+        def __init__(self, data):
+            self._data = data
+
+        def data(self):
+            return self._data
+
+    class Driver:
+        def session(self, default_access_mode=None):
+            return Session()
+
+    hits = neo4j_issues.search_issues(
+        "whats sprint 2 looking like", projects=[f"{SITE}/SCRUM"], driver=Driver())
+
+    assert [hit.key for hit in hits] == ["SCRUM-52"]
+    sprint_query = next(query for query in queries if "IN_SPRINT" in query)
+    # A board reaches its project through FOR; it has no project_uid property of its own.
+    assert "[:ON]->(b:JiraBoard)-[:FOR]->(p:JiraProject)" in sprint_query
+
+
+def test_an_issue_from_a_sprint_says_which_sprint_in_the_context():
+    context = assemble_context(
+        topic="sprint 2",
+        issue_hits=[hit(sprint="SCRUM Sprint 2")],
+        max_chars=4000,
+    )
+    assert "in SCRUM Sprint 2" in context.text

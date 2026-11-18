@@ -403,6 +403,7 @@ def render_issue(issue: IssueHit, reg: TagRegistry) -> list[str]:
     lines = [
         f"- [{tag}] {issue.key} in {issue.project_key} "
         f"({issue.site}), {_date(issue.created_at)}"
+        + (f", in {issue.sprint}" if issue.sprint else "")
         + (f", resolved {_date(issue.resolved_at)}" if issue.resolved_at else "")
         + (f" (match {issue.score:.2f})")
     ]

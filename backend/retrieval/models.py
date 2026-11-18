@@ -166,6 +166,10 @@ class IssueHit(IssueRef):
         default=None,
         description='Only on a person\'s own issues: "assigned", "reported" or "created". None for a topic search.',
     )
+    sprint: str | None = Field(
+        default=None,
+        description="Only on issues found through a sprint, e.g. \"SCRUM Sprint 2\": the sprint they are in.",
+    )
 
 
 # --- Component / contributor activity --------------------------------------------
