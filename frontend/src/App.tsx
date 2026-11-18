@@ -198,7 +198,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
         }
       })
       .catch(() => {
-        // Keep the demo data.
+        // No registry (or the request was cancelled): keep the demo data.
       });
     return () => controller.abort();
   }, []);
