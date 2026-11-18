@@ -76,6 +76,10 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(reason="Asks which issues are not done, which takes filtering their status, so write a query.", type="query")),
     ("Who is assigned to the most SCRUM issues?",
      QueryPlan(reason="Asks for a ranking of assignees across issues, so write a query.", type="query")),
+    ("What was accomplished in sprint 0 and who did what?",
+     QueryPlan(reason="Asks about one sprint's contents and its people, which takes reading the sprint in the graph, so write a query.", type="query")),
+    ("Do you know anything about the sprints or issues on the SCRUM board?",
+     QueryPlan(reason="Asks what a Jira project holds, which takes listing its sprints and issues, so write a query.", type="query")),
     # query
     ("Which components does only one person understand?",
      QueryPlan(reason="Asks which components have just one expert, which takes counting across the graph, so write a query.", type="query")),

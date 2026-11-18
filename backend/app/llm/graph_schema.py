@@ -83,11 +83,18 @@ NODES: tuple[NodeType, ...] = (
         "email_address is only there when the person's privacy settings allow it. When it matches a "
         "commit email, SAME_PERSON_AS links the person's GitHub half (the (:User) node).",
     ),
-    NodeType("JiraBoard", ("name", "type", "site"), "An Agile board. type is scrum, kanban or simple."),
+    NodeType(
+        "JiraBoard",
+        ("name", "type", "site"),
+        "An Agile board. type is scrum, kanban or simple. Its name is whatever someone typed "
+        "when they made it (\"SCRUM board\" on one site), so never match a board by name to reach "
+        "a project: follow FOR instead.",
+    ),
     NodeType(
         "JiraSprint",
         ("name", "state", "goal", "start_date", "end_date", "complete_date", "site"),
-        "state is future, active or closed.",
+        "state is future, active or closed. name is the site's own wording, e.g. \"SCRUM Sprint 2\", "
+        "so match with CONTAINS 'sprint 2' rather than equality.",
     ),
 )
 
@@ -152,6 +159,10 @@ TIPS: tuple[str, ...] = (
     "Show a person as coalesce(p.name, p.login): some people have no name.",
     "Leave out bots with WHERE NOT coalesce(p.is_bot, false).",
     "Return names, numbers and IDs (contributor_id, sha, number, component_key), not whole nodes.",
+    "To reach a Jira project's work, start from the project, never from a board name: "
+    "(:JiraProject {key: 'SCRUM'})-[:FOR]-(:JiraBoard)<-[:ON]-(:JiraSprint)<-[:IN_SPRINT]-(:JiraIssue). "
+    "FOR points board -> project, so match it undirected or from the board.",
+    "A Jira issue key is unique only per site: name one as site + '/' + key when the answer crosses sites.",
     "Jira issues are a separate source from the repositories: nothing links an issue to a commit, so "
     "join the two through people (JiraUser)-[:SAME_PERSON_AS]-(:User), never by guessing.",
 )
