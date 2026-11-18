@@ -162,6 +162,10 @@ class IssueHit(IssueRef):
     """An issue returned by a search, with how well it matched."""
 
     score: float = Field(ge=0.0, description="Full-text match score from the graph index; higher = better match.")
+    relation: str | None = Field(
+        default=None,
+        description='Only on a person\'s own issues: "assigned", "reported" or "created". None for a topic search.',
+    )
 
 
 # --- Component / contributor activity --------------------------------------------

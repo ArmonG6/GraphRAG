@@ -45,3 +45,27 @@ def search_issues_by_topic(
     if not use_neo4j():
         return []  # the fake data has no Jira
     return neo4j_issues.search_issues(topic, projects=projects, limit=limit, since=since, until=until)
+
+
+def issues_for_person(name: str, projects: list[str] | None = None, limit: int = 10) -> list[IssueHit]:
+    """The Jira issues a person is assigned or filed.
+
+    Use for "what is X working on?" and "what is X responsible for?": GitHub says what they
+    committed, Jira says what they are on the hook for. The link is the email address they
+    commit with, so a person whose Jira email is hidden, or who has no Jira account, has none.
+
+    Args:
+        name: The person, as the question names them ("Ada", "Ada Lovelace", "@ada").
+        projects: Restrict to these Jira projects ("<site>/<KEY>"); the app's selection.
+        limit: Maximum issues to return.
+
+    Returns:
+        IssueHits, open ones first, then the most recently updated. Empty when the person has
+        no Jira account or no Jira project has been ingested into the graph.
+
+    Real version: match the person on the GitHub side, cross SAME_PERSON_AS to their Jira
+    account, and take the issues assigned to them or reported by them.
+    """
+    if not use_neo4j():
+        return []  # the fake data has no Jira
+    return neo4j_issues.issues_for_person(name, projects=projects, limit=limit)

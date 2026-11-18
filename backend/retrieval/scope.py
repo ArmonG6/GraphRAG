@@ -12,12 +12,13 @@ What is scoped today
   - topic search over commits and pull requests (retrieval.vector_search)
   - component names, and so expert and contributor lookups, which resolve through a
     component of one repository (retrieval.traversal)
+  - Jira: a topic search of issues (retrieval.issues), and a person's own issues. A
+    selection with repositories but no Jira projects does not touch Jira at all, so
+    "answer only about acme/shop" cannot quote a ticket.
 
 What is not
   - person profiles and activity counts: the graph stores them per person across every
     repository, so narrowing them to a repository would need those counts recomputed.
-  - Jira: the retrieval layer has no issue lookups yet. `jira_projects` is carried so
-    the tools can be pointed at the selection when they exist.
 """
 
 from dataclasses import dataclass

@@ -276,6 +276,11 @@ def render_issues_header(topic: str | None, period: str | None = None) -> str:
     return f"## Jira issues matching{_topic_suffix(topic)}{_period_suffix(period)}"
 
 
+def render_person_issues_header(person: str | None) -> str:
+    return (f"## Jira issues for {person}" if person else "## Jira issues for the person asked about") + \
+        " (assigned to them or filed by them)"
+
+
 def render_query_header(result: QueryResult) -> str:
     """The heading, then the query itself: rows mean little without knowing what was asked for."""
     heading = "## Query results" + (" (more rows existed and were cut)" if result.truncated else "")
@@ -379,6 +384,9 @@ def render_commit(c: CommitHit, reg: TagRegistry) -> list[str]:
 
 ISSUE_DESCRIPTION_CHARS = 300
 
+# How to say the person's part in an issue, when it came from their own list.
+_RELATION = {"assigned": "are assigned it", "reported": "filed it", "created": "filed it"}
+
 
 def _issue_person(reg: TagRegistry, person: JiraPerson | None, role: str) -> str:
     """Who is on the issue, with their GitHub login when we know it, tagged like any person."""
@@ -402,7 +410,8 @@ def render_issue(issue: IssueHit, reg: TagRegistry) -> list[str]:
     if issue.description:
         lines.append(f"  description: {clip(llm_safe(issue.description), ISSUE_DESCRIPTION_CHARS)}")
     people = [_issue_person(reg, issue.assignee, "assigned to"), _issue_person(reg, issue.reporter, "reported by")]
-    lines.append("  " + "; ".join(people) + (f"; {state}" if state else ""))
+    lines.append("  " + "; ".join(people) + (f"; {state}" if state else "")
+                 + (f"; they {_RELATION[issue.relation]}" if issue.relation in _RELATION else ""))
     if issue.labels:
         lines.append("  labels: " + ", ".join(clip(llm_safe(label), 40) for label in issue.labels[:6]))
     return lines
@@ -446,11 +455,16 @@ def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
 
 
 def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher,
-              period=None, earlier_commit_hits=(), issue_hits=()) -> list[_Section]:
+              period=None, earlier_commit_hits=(), issue_hits=(), person_issues=(),
+              person=None) -> list[_Section]:
     """All sections in priority order: people first, raw query rows last."""
     sections: list[_Section] = []
     if profile:
         sections.append(_Section("profile", "profile", lambda reg: render_profile_header(period), [profile], render_profile))
+    if person_issues:
+        # Right after the person: what they are on the hook for explains their commits.
+        sections.append(_Section("person_issues", "issue", lambda reg: render_person_issues_header(person),
+                                 list(person_issues), render_issue))
     for key, rows in _group_by_component(experts).items():
         sections.append(_Section("experts", "expert", lambda reg, k=key: render_experts_header(reg, k, period),
                                  rows, render_expert))
@@ -504,6 +518,7 @@ def assemble_context(
     period: str | None = None,
     earlier_commit_hits: Iterable[CommitHit] = (),
     issue_hits: Iterable[IssueHit] = (),
+    person_issues: Iterable[IssueHit] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> AssembledContext:
     """Turn retrieval results into tagged text + citation table, within `max_chars`.
@@ -516,9 +531,9 @@ def assemble_context(
     their headings. `earlier_commit_hits` are the latest matches from outside it,
     given when nothing inside it matched, under their own heading.
 
-    Sections are filled in priority order (profile, experts, contributors, PRs,
-    Jira issues, commits, query rows), items in the order given (callers pass most
-    relevant first). An item is never cut in half: if it does not fit, it and the rest of
+    Sections are filled in priority order (profile, the person's Jira issues, experts,
+    contributors, PRs, Jira issues matching the topic, commits, query rows), items in the
+    order given (callers pass most relevant first). An item is never cut in half: if it does not fit, it and the rest of
     its section are dropped, its tags are withdrawn, and a "+N more" note is added.
     Space for that note is reserved up front, so the text never exceeds `max_chars`.
     """
@@ -535,7 +550,8 @@ def assemble_context(
         return len(_join(candidate)) + reserve <= data_budget
 
     for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher,
-                             period, list(earlier_commit_hits), list(issue_hits)):
+                             period, list(earlier_commit_hits), list(issue_hits),
+                             list(person_issues), profile.contributor.display_name if profile else None):
         section_mark = reg.checkpoint()
         lines = [section.header(reg)]
         shown = 0

@@ -57,6 +57,33 @@ ORDER BY score DESC, key
 LIMIT $limit
 """
 
+# The issues one person is on: what they are assigned, what they filed. Reached through the
+# email match, because Jira and GitHub are otherwise separate graphs. Open issues first.
+PERSON_ISSUES = """
+MATCH (c:Contributor)-[:SAME_PERSON_AS]-(j:JiraUser)
+WHERE toLower(coalesce(c.name, '')) CONTAINS $q
+   OR toLower(coalesce(c.login, '')) = $q
+   OR toLower(c.contributor_id) = $q
+MATCH (i:JiraIssue)<-[rel:ASSIGNED_TO|REPORTED|CREATED]-(j)
+MATCH (i)-[:IN]->(p:JiraProject)
+WHERE ($projects IS NULL OR (p.site + '/' + p.key) IN $projects)
+OPTIONAL MATCH (i)<-[:ASSIGNED_TO]-(a:JiraUser)
+OPTIONAL MATCH (a)-[:SAME_PERSON_AS]->(au:User)
+WITH i, p, j, rel, a, head(collect(DISTINCT au.login)) AS assignee_login
+OPTIONAL MATCH (i)<-[:REPORTED]-(r:JiraUser)
+OPTIONAL MATCH (r)-[:SAME_PERSON_AS]->(ru:User)
+WITH i, p, j, rel, a, assignee_login, r, head(collect(DISTINCT ru.login)) AS reporter_login
+RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
+       i.description AS description, i.status AS status, i.issue_type AS issue_type,
+       i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
+       i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
+       i.pg_id AS uid, 1.0 AS score, type(rel) AS relation,
+       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+ORDER BY i.resolved_at IS NOT NULL, coalesce(i.updated_at, i.created_at) DESC, i.key
+LIMIT $limit
+"""
+
 # Words that describe the question rather than the issue ("what did we do about ...").
 STOPWORDS = {
     "the", "and", "for", "with", "who", "what", "which", "how", "does", "did", "was", "were",
@@ -110,7 +137,46 @@ def to_issue_hit(row: dict) -> IssueHit | None:
         reporter=_person(row.get("reporter_id"), row.get("reporter_name"), row.get("reporter_login")),
         url=row.get("url"),
         score=float(row.get("score") or 0.0),
+        relation=(row.get("relation") or "").lower() or None,
     )
+
+
+def issues_for_person(
+    name: str,
+    *,
+    projects: list[str] | None = None,
+    limit: int = 10,
+    driver: Driver | None = None,
+) -> list[IssueHit]:
+    """
+    The issues a person is assigned or filed, open ones first.
+
+    The person is matched on their GitHub side (name, login or contributor id) and reached
+    through SAME_PERSON_AS, so this only finds people whose Jira email matches a commit
+    email. Without the projection, or for someone with no Jira account, the result is empty.
+    """
+    query = (name or "").strip().lstrip("@").lower()
+    if not query or limit < 1:
+        return []
+    params = {"q": query, "projects": projects or None, "limit": max(1, limit)}
+    driver = driver or get_graph_driver()
+    try:
+        with driver.session(default_access_mode=READ_ACCESS) as session:
+            rows = session.execute_read(lambda tx: [record.data() for record in tx.run(PERSON_ISSUES, **params)])
+    except Exception as error:  # noqa: BLE001 - a graph without the Jira projection has no such people
+        if _no_jira(error):
+            return []
+        raise
+    hits = [hit for hit in map(to_issue_hit, rows) if hit is not None]
+    log.info("   Neo4j Jira issues for %r: %d rows", name, len(hits))
+    return hits[:limit]
+
+
+def _no_jira(error) -> bool:
+    """True for "this graph has not been built with Jira in it" errors, which are not failures."""
+    message = str(error).lower()
+    return "index" in message and any(hint in message for hint in
+                                      ("not found", "no such index", "fulltext", "no procedure"))
 
 
 def search_issues(
@@ -139,10 +205,8 @@ def search_issues(
     try:
         with driver.session(default_access_mode=READ_ACCESS) as session:
             rows = session.execute_read(lambda tx: [record.data() for record in tx.run(SEARCH_ISSUES, **params)])
-    except Exception as error:  # noqa: BLE001 - see below
-        message = str(error).lower()
-        if "index" in message and any(hint in message for hint in
-                                       ("not found", "no such index", "fulltext", "no procedure")):
+    except Exception as error:  # noqa: BLE001 - a graph without the Jira projection is not a failure
+        if _no_jira(error):
             log.info("   no Jira issue index in the graph yet; run ingestion/sync_jira_graph.py")
             return []
         raise

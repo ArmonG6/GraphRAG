@@ -231,3 +231,98 @@ def test_issue_ids_are_recorded_in_the_evidence():
     from app.llm.evidence import returned_ids
 
     assert returned_ids([hit()]) == [f"{SITE}/SCRUM-52"]
+
+
+# --- A person's own issues ------------------------------------------------------------
+
+def test_a_person_s_issues_come_through_their_jira_account():
+    seen = {}
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_read(self, work):
+            return work(self)
+
+        def run(self, cypher, **params):
+            seen["cypher"], seen["params"] = cypher, params
+            return []
+
+    class FakeDriver:
+        def session(self, default_access_mode=None):
+            return FakeSession()
+
+    neo4j_issues.issues_for_person("@Ada", projects=[f"{SITE}/SCRUM"], limit=3, driver=FakeDriver())
+
+    assert seen["params"] == {"q": "ada", "projects": [f"{SITE}/SCRUM"], "limit": 3}
+    # Reached through the email match, never by guessing a Jira name.
+    assert "SAME_PERSON_AS" in seen["cypher"]
+    assert "ASSIGNED_TO|REPORTED|CREATED" in seen["cypher"]
+
+
+def test_a_person_with_no_name_costs_no_query():
+    assert neo4j_issues.issues_for_person("   ") == []
+
+
+def test_the_relation_that_put_the_issue_on_the_person_is_kept():
+    issue = neo4j_issues.to_issue_hit(a_row(relation="ASSIGNED"))
+
+    assert issue.relation == "assigned"
+
+
+def test_a_topic_search_has_no_relation():
+    assert neo4j_issues.to_issue_hit(a_row()).relation is None
+
+
+def _structural(monkeypatch):
+    from app.llm import chain
+    from app.llm.llm_output_schemas import QueryPlan
+
+    calls = []
+
+    def for_person(name, projects=None, limit=10):
+        calls.append({"name": name, "projects": projects})
+        return []
+
+    monkeypatch.setattr(chain.issues, "issues_for_person", for_person)
+    return chain, QueryPlan(type="structural", person="Ada"), calls
+
+
+def test_a_person_question_reads_their_jira_issues(monkeypatch):
+    from retrieval.scope import Scope
+
+    chain, plan, calls = _structural(monkeypatch)
+    chain.retrieve_structural(plan, scope=Scope.from_selection(["acme/shop"], [f"{SITE}/SCRUM"]))
+
+    assert calls == [{"name": "Ada", "projects": [f"{SITE}/SCRUM"]}]
+
+
+def test_a_person_question_without_jira_in_scope_does_not_ask_jira(monkeypatch):
+    from retrieval.scope import Scope
+
+    chain, plan, calls = _structural(monkeypatch)
+    update = chain.retrieve_structural(plan, scope=Scope.from_selection(["acme/shop"]))
+
+    assert calls == []
+    assert update["person_issues"] == []
+
+
+def test_a_person_s_issues_are_listed_under_them_and_say_what_they_owe():
+    from retrieval.models import ContributorRef, ContributorProfile
+
+    person = ContributorRef(contributor_id="github:1", display_name="Ada Park")
+    profile = ContributorProfile(contributor=person)
+    context = assemble_context(
+        profile=profile,
+        person_issues=[hit(relation="assigned")],
+        max_chars=4000,
+    )
+
+    assert "## Jira issues for Ada Park" in context.text
+    assert "they are assigned it" in context.text
+    # Right after the person, before anything else about the repository.
+    assert context.text.index("Jira issues for") - context.text.index("Ada Park") < 400

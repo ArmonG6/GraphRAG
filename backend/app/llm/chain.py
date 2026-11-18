@@ -93,6 +93,7 @@ class PipelineState(TypedDict, total=False):
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
     issue_hits: list[IssueHit]              # set by retrieval (topical questions, when Jira is in scope)
+    person_issues: list[IssueHit]           # set by retrieval: the Jira issues a named person is on
     earlier_commit_hits: list[CommitHit]    # set by retrieval: latest matches from outside a time limit that had none
     period: str                             # set by retrieval: the dates a time limit kept to, "2026-05-12 to today"
     cypher: QueryResult                     # set by retrieval (questions that need their own query)
@@ -147,6 +148,13 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         update["profile"] = calls.run(
             "get_contributor_activity", traversal.get_contributor_activity, name=plan.person, **dates,
             reason=f'The question names "{plan.person}", so find who that is and what they have worked on{during}.')
+        if scope is None or scope.jira_projects:
+            update["person_issues"] = calls.run(
+                "issues_for_person", issues.issues_for_person, name=plan.person,
+                projects=list(scope.jira_projects) if scope and scope.jira_projects else None,
+                reason=f'Find the Jira issues assigned to or filed by "{plan.person}", which commits do not show.')
+        else:
+            update["person_issues"] = []
     if not plan.component:
         return update
     key = traversal.resolve_component_key(  # the lookups get the exact key
@@ -479,6 +487,7 @@ def build_pipeline(llm: BaseChatModel, scope=None):
             period=state.get("period"),
             earlier_commit_hits=state.get("earlier_commit_hits", []),
             issue_hits=state.get("issue_hits", []),
+            person_issues=state.get("person_issues", []),
         )
         omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
         log.info("3. Context for the LLM: %s characters, %s, graph of %s and %s%s",

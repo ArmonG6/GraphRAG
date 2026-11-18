@@ -71,8 +71,9 @@ def test_a_person_lookup_records_the_profile_and_what_it_holds():
         '{"type": "structural", "person": "Ada"}',
         "Ada Park [Contributor1] works on the cache [Component1].",
     )
-    [call] = evidence.tool_calls
+    call, person_issues = evidence.tool_calls
     assert (call.tool, call.inputs, call.result_count) == ("get_contributor_activity", {"name": "Ada"}, 1)
+    assert person_issues.tool == "issues_for_person"  # the fake data has no Jira: nothing, but looked up
     profile = state["profile"]
     assert profile.contributor.contributor_id in call.returned_ids
     assert {c.sha for c in profile.recent_commits} <= set(call.returned_ids)

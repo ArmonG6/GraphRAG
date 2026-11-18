@@ -84,8 +84,10 @@ def test_a_component_lookups_reasons_name_the_component():
 def test_a_person_lookups_reason_names_the_person():
     evidence, _, _ = _run("What has Ada worked on?", '{"type": "structural", "person": "Ada"}',
                           "Ada Park [Contributor1] works on the cache [Component1].")
-    [profile] = evidence.tool_calls
+    profile, person_issues = evidence.tool_calls
     assert profile.reason == 'The question names "Ada", so find who that is and what they have worked on.'
+    # The fake data has no Jira, so this finds nothing, but it is asked.
+    assert person_issues.tool == "issues_for_person" and person_issues.result_count == 0
 
 
 def test_an_unknown_component_says_why_it_was_searched_for_instead():
