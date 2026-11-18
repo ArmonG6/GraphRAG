@@ -107,7 +107,11 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="GraphRAG expertise API", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["POST"], allow_headers=["Content-Type"])
+# GET for the sources list, POST for a question, PATCH for selecting a source.
+app.add_middleware(
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type"],
+)
 
 
 @app.get("/health")

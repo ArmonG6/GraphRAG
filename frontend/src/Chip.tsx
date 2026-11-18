@@ -41,6 +41,9 @@ function ChipLabel({ citation, named }: { citation: Citation; named: boolean }) 
       return <>#{citation.ref_id.split("#").pop()}</>;
     case "row":
       return <>{citation.label.replace(/^Row/, "row ")}</>;
+    case "issue":
+      // The issue key, as people write it: SCRUM-52. The site is in the tooltip.
+      return <>{citation.title || citation.ref_id.split("/").pop()}</>;
     case "component":
       // Named, like a commit's short SHA: several folder icons in a row couldn't be told apart.
       return (

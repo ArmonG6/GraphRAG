@@ -1,18 +1,37 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type UIEvent, type WheelEvent } from "react";
-import { askQuestion } from "./api/client";
-import { loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
 import {
+  useCallback, useEffect, useMemo, useRef, useState,
+  type FormEvent, type KeyboardEvent, type UIEvent, type WheelEvent,
+} from "react";
+import { askQuestion } from "./api/client";
+import { chatSelection, loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
+import {
+  STAGES,
   advanceIngestion,
   formatCount,
+  ingestionPercent,
   loadRepos,
-  loadSelectedRepo,
   newRepo,
   retryIngestion,
   saveRepos,
-  saveSelectedRepo,
   suggestionsFor,
+  timeAgo,
+  type Repo,
   type RepoStatus,
 } from "./api/repos";
+import {
+  fetchSources,
+  has,
+  isEmpty,
+  loadSelection,
+  saveSelection,
+  selectionKey,
+  selectionNames,
+  setSourceSelected,
+  toChatSelection,
+  toggle,
+  type Selection,
+  type Source,
+} from "./api/sources";
 import type { ChatTurn, Citation, ProgressStep, ToolCall } from "./api/types";
 import type { Session } from "./api/session";
 import Account from "./Account";
@@ -21,7 +40,7 @@ import AssistantMessage, { LiveAnswer } from "./AssistantMessage";
 import Icon from "./Icon";
 import IngestionProgress from "./IngestionProgress";
 import { LiveProgress } from "./Progress";
-import RepoPicker from "./RepoPicker";
+import RepoPicker, { type PickSource } from "./RepoPicker";
 import Sidebar from "./Sidebar";
 
 // Narrower than this, the chat history opens over the chat instead of beside it.
@@ -87,9 +106,14 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   const liveStepsOpen = useRef(new Map<string, boolean>());
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
   const [toast, setToast] = useState<Toast | null>(null);
+  // The demo repositories: they carry the simulated ingestion, which the registry has no
+  // equivalent for (real ingestion is a command run outside the app).
   const [repos, setRepos] = useState(loadRepos);
-  // The repository new questions are about: null for all of them.
-  const [selectedRepo, setSelectedRepo] = useState<string | null>(loadSelectedRepo);
+  // The sources in public.sources. null until the backend answers, and stays null when it has
+  // no registry (no Postgres, or the API is down): the demo data then stands in for it.
+  const [registry, setRegistry] = useState<Source[] | null>(null);
+  // What new questions are about. Empty means every source.
+  const [selection, setSelection] = useState<Selection>(loadSelection);
   const [addingRepo, setAddingRepo] = useState(false);
   // The repository whose ingestion card is showing, if any.
   const [progressFor, setProgressFor] = useState<string | null>(null);
@@ -109,8 +133,75 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   }, [chats]);
 
   useEffect(() => {
-    saveSelectedRepo(selectedRepo);
-  }, [selectedRepo]);
+    saveSelection(selection);
+  }, [selection]);
+
+  // What the picker lists: the real registry when the backend has one, the demo repositories
+  // otherwise. The demo rows also carry the simulated ingestion the registry has no equivalent for.
+  const pickSources = useMemo<PickSource[]>(() => {
+    if (registry) {
+      return registry.map((source) =>
+        source.kind === "jira"
+          ? {
+              kind: "jira" as const,
+              externalId: source.external_id,
+              title: source.project_key ?? source.external_id,
+              subtitle: source.site ?? "",
+              meta: source.last_synced_at ? `synced ${timeAgo(source.last_synced_at)}` : "not ingested yet",
+            }
+          : {
+              kind: "github" as const,
+              externalId: source.external_id,
+              title: source.external_id.split("/")[1] ?? source.external_id,
+              subtitle: source.external_id.split("/")[0] ?? "",
+              meta: source.last_error
+                ? "the last ingestion failed"
+                : source.last_synced_at
+                  ? `synced ${timeAgo(source.last_synced_at)}`
+                  : "not ingested yet",
+            },
+      );
+    }
+    return repos.map((repo) => ({
+      kind: "github" as const,
+      externalId: repo.fullName,
+      title: repo.fullName.split("/")[1] ?? repo.fullName,
+      subtitle: repo.fullName.split("/")[0] ?? "",
+      status: repo.status,
+      percent: repo.status === "ingesting" ? ingestionPercent(repo) : undefined,
+      stage: repo.ingestion ? STAGES[repo.ingestion.stage]?.label : undefined,
+      meta: [
+        repo.language,
+        formatCount(repo.commits, "commit"),
+        formatCount(repo.pullRequests, "PR"),
+        repo.lastSyncedAt ? `synced ${timeAgo(repo.lastSyncedAt)}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }));
+  }, [registry, repos]);
+
+  // The real list of sources, once. Without one, the demo repositories are all the app knows.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSources(controller.signal)
+      .then((response) => {
+        if (!response?.available) return;
+        setRegistry(response.sources);
+        // The registry's own selection is the default: it is what `run.py --all` ingests too.
+        const chosen = response.sources.filter((s) => s.selected);
+        if (chosen.length > 0) {
+          setSelection({
+            repos: chosen.filter((s) => s.kind === "github").map((s) => s.external_id),
+            jiraProjects: chosen.filter((s) => s.kind === "jira").map((s) => s.external_id),
+          });
+        }
+      })
+      .catch(() => {
+        // Keep the demo data.
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     saveRepos(repos);
@@ -201,10 +292,11 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
 
     const history = toHistory(messages);
     let chatId = active?.id;
-    // A chat keeps the repository it was started on.
-    const repo = active ? (active.repo ?? selectedRepo) : selectedRepo;
+    // A chat keeps the sources it was started on, so an answer always covers the same ones.
+    const asked = active ? chatSelection(active) : selection;
+    const repo = asked.repos[0] ?? null;
     if (!chatId) {
-      const chat = newChat(question, selectedRepo);
+      const chat = newChat(question, repo, asked);
       chatId = chat.id;
       setChats((prev) => [chat, ...prev]);
       setActiveId(chat.id);
@@ -228,24 +320,28 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       setProgress((prev) => new Map(prev).set(id, { ...live, steps: [...live.steps], lookups: [...live.lookups] }));
     showProgress();
     try {
-      const response = await askQuestion({ question, history, repo }, undefined, (event) => {
-        if (event.type === "step") {
-          const { step, label, detail, seconds } = event;
-          live.steps.push({ step, label, detail, seconds });
-          live.next = event.next;
-          live.lookups.push(...(event.lookups ?? []));
-          if (event.reason) live.routeReason = event.reason;
-        } else if (event.type === "start") {
-          live.next = event.next;
-        } else if (event.type === "citations") {
-          live.citations = event.citations;
-        } else if (event.type === "understood") {
-          live.understoodAs = event.question;
-        } else if (event.type === "token") {
-          live.text += event.text;
-        }
-        showProgress();
-      });
+      const response = await askQuestion(
+        { question, history, selection: toChatSelection(asked) },
+        undefined,
+        (event) => {
+          if (event.type === "step") {
+            const { step, label, detail, seconds } = event;
+            live.steps.push({ step, label, detail, seconds });
+            live.next = event.next;
+            live.lookups.push(...(event.lookups ?? []));
+            if (event.reason) live.routeReason = event.reason;
+          } else if (event.type === "start") {
+            live.next = event.next;
+          } else if (event.type === "citations") {
+            live.citations = event.citations;
+          } else if (event.type === "understood") {
+            live.understoodAs = event.question;
+          } else if (event.type === "token") {
+            live.text += event.text;
+          }
+          showProgress();
+        },
+      );
       const message: ChatMessage = { id: newId(), role: "assistant", response, steps: live.steps };
       addMessage(id, message);
       // The answer carries on typing from where the streamed draft got to (from the start
@@ -308,15 +404,22 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       restoreChat(toast.chatId);
       if (toast.wasOpen) setActiveId(toast.chatId);
     } else if (toast?.kind === "ready") {
-      chooseRepo(toast.repo);
+      chooseSelection({ repos: [toast.repo], jiraProjects: [] });
     }
     setToast(null);
   }
 
+  // A repository added while the backend has no registry: the demo data stands in for it.
   function addRepo(fullName: string) {
     setRepos((prev) => [...prev, newRepo(fullName)]);
     setAddingRepo(false);
     setProgressFor(fullName);
+  }
+
+  // A source the backend registered: it is real, but empty until ingest.py has run for it.
+  function addSource(source: Source) {
+    setRegistry((prev) => [...(prev ?? []), source]);
+    setAddingRepo(false);
   }
 
   function retryRepo(fullName: string) {
@@ -324,7 +427,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   }
 
   function askAboutRepo(fullName: string) {
-    chooseRepo(fullName);
+    chooseSelection({ repos: [fullName], jiraProjects: [] });
     setProgressFor(null);
   }
 
@@ -342,24 +445,60 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   function openChat(id: string) {
     stickToBottom.current = true;
     setActiveId(id);
-    const repo = chats.find((chat) => chat.id === id)?.repo;
-    if (repo !== undefined) setSelectedRepo(repo);
+    const chat = chats.find((c) => c.id === id);
+    if (chat) setSelection(chatSelection(chat));
     closeSidebarOnNarrowScreen();
   }
 
-  // Questions in a chat are about its repository, so picking another one starts a new chat.
-  function chooseRepo(repo: string | null) {
-    setSelectedRepo(repo);
-    if (active && (active.repo ?? null) !== repo) setActiveId(null);
+  // Questions in a chat are about its sources, so picking another set starts a new chat.
+  function chooseSelection(next: Selection) {
+    setSelection(next);
+    if (active && selectionKey(chatSelection(active)) !== selectionKey(next)) setActiveId(null);
+  }
+
+  function toggleSource(kind: "github" | "jira", externalId: string) {
+    const source = pickSources.find((s) => s.kind === kind && s.externalId === externalId);
+    if (source?.status && source.status !== "ready") {
+      setProgressFor(externalId); // ingesting or failed: show what happened, don't select it
+      return;
+    }
+    const next = toggle(selection, kind, externalId);
+    chooseSelection(next);
+    // Keep the registry's own selection in step: it is what `run.py --all` ingests.
+    const registered = registry?.find((s) => s.kind === kind && s.external_id === externalId);
+    if (registered) {
+      const checked = has(next, kind, externalId);
+      setRegistry((prev) => prev?.map((s) => (s.id === registered.id ? { ...s, selected: checked } : s)) ?? null);
+      void setSourceSelected(registered.id, checked);
+    }
   }
 
   function emptyRepoLine() {
-    const repo = repos.find((r) => r.fullName === selectedRepo);
-    if (!repo) return <>Asking about all {repos.filter((r) => r.status === "ready").length} ready repositories</>;
+    if (isEmpty(selection)) {
+      const ready = pickSources.filter((s) => (s.status ?? "ready") === "ready").length;
+      return <>Asking about all {ready} ready sources</>;
+    }
+    const names = selectionNames(selection, registry ?? []);
+    if (isEmpty({ repos: [], jiraProjects: [] }) || names.length === 0) {
+      // Demo data: the repository's counts live in api/repos.ts, not in the registry.
+      const repo = repos.find((r) => selection.repos.length === 1 && r.fullName === selection.repos[0]);
+      if (repo) {
+        return (
+          <>
+            Asking about <b>{repo.fullName}</b>: {formatCount(repo.commits, "commit")},{" "}
+            {formatCount(repo.pullRequests, "pull request")}, {formatCount(repo.components, "component")}
+          </>
+        );
+      }
+      return (
+        <>
+          Asking about <b>{[...selection.repos, ...selection.jiraProjects].join(", ")}</b>
+        </>
+      );
+    }
     return (
       <>
-        Asking about <b>{repo.fullName}</b>: {formatCount(repo.commits, "commit")},{" "}
-        {formatCount(repo.pullRequests, "pull request")}, {formatCount(repo.components, "component")}
+        Asking about <b>{names.join(", ")}</b>
       </>
     );
   }
@@ -414,9 +553,10 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
             <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>
           </div>
           <RepoPicker
-            repos={repos}
-            selected={selectedRepo}
-            onSelect={chooseRepo}
+            sources={pickSources}
+            selection={selection}
+            onToggle={toggleSource}
+            onClear={() => chooseSelection({ repos: [], jiraProjects: [] })}
             onAdd={() => setAddingRepo(true)}
             onShowProgress={setProgressFor}
           />
@@ -435,11 +575,11 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
                 <h2>What do you want to know?</h2>
                 <p>Every answer links back to the commits, PRs and people behind it.</p>
                 <p className="empty-repo">
-                  <Icon name={selectedRepo ? "repo" : "layers"} />
+                  <Icon name={isEmpty(selection) ? "layers" : "repo"} />
                   {emptyRepoLine()}
                 </p>
                 <div className="suggestions">
-                  {suggestionsFor(selectedRepo).map((s) => (
+                  {suggestionsFor(selection.repos.length === 1 ? selection.repos[0] : null).map((s) => (
                     <button key={s} className="suggestion" onClick={() => send(s)}>
                       {s}
                     </button>
@@ -528,7 +668,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       {addingRepo && (
         <AddRepoDialog
           existing={repos.map((r) => r.fullName)}
+          registry={registry !== null}
           onAdd={addRepo}
+          onAdded={addSource}
           onClose={() => setAddingRepo(false)}
         />
       )}

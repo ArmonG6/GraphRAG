@@ -1,12 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { STAGES, formatCount, ingestionPercent, timeAgo, type Repo } from "./api/repos";
+import { describeSelection, has, isEmpty, type Selection, type SourceKind } from "./api/sources";
 import Icon from "./Icon";
 
+/** One row of the picker: a repository, or one Jira project on one site. */
+export interface PickSource {
+  kind: SourceKind;
+  /** "owner/name" for a repository, "<site>/<KEY>" for a Jira project: what the selection holds. */
+  externalId: string;
+  /** The name without its owner or site, e.g. "todocheck" or "SCRUM". */
+  title: string;
+  /** The owner or the site, e.g. "presmihaylov" or "acme.atlassian.net". */
+  subtitle: string;
+  /** A repository's ingestion state, when one is running or stopped. */
+  status?: "ready" | "ingesting" | "failed";
+  percent?: number;
+  stage?: string;
+  /** What the row says under the name: counts, last sync, or why ingestion stopped. */
+  meta?: string;
+}
+
 interface Props {
-  repos: Repo[];
-  /** "owner/name", or null for all repositories. */
-  selected: string | null;
-  onSelect: (repo: string | null) => void;
+  sources: PickSource[];
+  selection: Selection;
+  /** Add or remove one source. The picker stays open: questions can be about several at once. */
+  onToggle: (kind: SourceKind, externalId: string) => void;
+  /** Back to "all sources". */
+  onClear: () => void;
   onAdd: () => void;
   /** Opens the ingestion card of a repository that is ingesting or failed. */
   onShowProgress: (fullName: string) => void;
@@ -22,8 +41,8 @@ export function RepoName({ fullName }: { fullName: string }) {
   );
 }
 
-/** The header's repository picker: which repository questions are about. */
-export default function RepoPicker({ repos, selected, onSelect, onAdd, onShowProgress }: Props) {
+/** The header's picker: which repositories and Jira projects questions are about. */
+export default function RepoPicker({ sources, selection, onToggle, onClear, onAdd, onShowProgress }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -31,9 +50,14 @@ export default function RepoPicker({ repos, selected, onSelect, onAdd, onShowPro
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return repos;
-    return repos.filter((r) => r.fullName.toLowerCase().includes(q) || r.description.toLowerCase().includes(q));
-  }, [repos, query]);
+    if (!q) return sources;
+    return sources.filter(
+      (s) =>
+        s.externalId.toLowerCase().includes(q) ||
+        s.title.toLowerCase().includes(q) ||
+        (s.meta ?? "").toLowerCase().includes(q),
+    );
+  }, [sources, query]);
 
   // Closes on a click outside, or on Escape (which returns focus to the button).
   useEffect(() => {
@@ -54,119 +78,108 @@ export default function RepoPicker({ repos, selected, onSelect, onAdd, onShowPro
     };
   }, [open]);
 
-  function toggle() {
+  function toggleOpen() {
     setOpen((o) => !o);
     setQuery("");
   }
 
-  function choose(repo: string | null) {
-    onSelect(repo);
-    setOpen(false);
-    buttonRef.current?.focus();
-  }
+  const repositories = shown.filter((s) => s.kind === "github");
+  const projects = shown.filter((s) => s.kind === "jira");
+  const readyCount = sources.filter((s) => s.kind === "github" && (s.status ?? "ready") === "ready").length;
+  const busy = sources.some((s) => s.status === "ingesting");
+  const everything = isEmpty(selection);
 
-  const readyCount = repos.filter((r) => r.status === "ready").length;
-  const busy = repos.some((r) => r.status === "ingesting");
+  function row(source: PickSource) {
+    const isSelected = has(selection, source.kind, source.externalId);
+    const status = source.status ?? "ready";
+    return (
+      <button
+        key={`${source.kind}:${source.externalId}`}
+        className={`repo-option ${status}`}
+        aria-pressed={isSelected}
+        title={status === "ready" ? source.meta : "Show the ingestion"}
+        onClick={() => {
+          if (source.kind === "github" && status !== "ready") {
+            setOpen(false);
+            onShowProgress(source.externalId);
+            return;
+          }
+          onToggle(source.kind, source.externalId); // several sources at once: do not close
+        }}
+      >
+        <Icon name={status === "failed" ? "alert" : source.kind === "jira" ? "ticket" : "repo"} />
+        <span className="repo-option-text">
+          <span className="repo-option-name">
+            {source.kind === "github" ? <RepoName fullName={source.externalId} /> : <span className="repo-name">{source.title}</span>}
+          </span>
+          <span className="repo-option-meta">
+            {source.kind === "jira" ? `${source.subtitle} · Jira` : source.meta}
+          </span>
+          {source.status === "ingesting" && (
+            <span className="progress thin" aria-hidden>
+              <span style={{ width: `${source.percent ?? 0}%` }} />
+            </span>
+          )}
+        </span>
+        {isSelected && <Icon name="check" />}
+      </button>
+    );
+  }
 
   return (
     <div className="repo-picker" ref={rootRef}>
       <button
         ref={buttonRef}
         className="repo-button"
-        onClick={toggle}
+        onClick={toggleOpen}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="Choose the repository to ask about"
+        title="Choose the repositories and Jira projects to ask about"
       >
-        <Icon name={selected ? "repo" : "layers"} />
+        <Icon name={everything ? "layers" : "repo"} />
         <span className="repo-button-label">
-          {selected ? <RepoName fullName={selected} /> : <span className="repo-name">All repositories</span>}
+          <span className="repo-name">{describeSelection(selection)}</span>
         </span>
         {busy && <span className="repo-busy" title="A repository is being ingested" />}
         <Icon name="chevron" />
       </button>
 
       {open && (
-        <div className="repo-popover" role="dialog" aria-label="Choose a repository">
+        <div className="repo-popover" role="dialog" aria-label="Choose the sources to ask about">
           <label className="repo-search">
             <Icon name="search" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search repositories"
-              aria-label="Search repositories"
+              placeholder="Search repositories and Jira projects"
+              aria-label="Search repositories and Jira projects"
               autoFocus
             />
           </label>
 
           <div className="repo-options">
             {!query.trim() && (
-              <button className="repo-option" aria-current={selected === null} onClick={() => choose(null)}>
+              <button className="repo-option" aria-current={everything} onClick={onClear}>
                 <Icon name="layers" />
                 <span className="repo-option-text">
                   <span className="repo-option-name">
-                    <span className="repo-name">All repositories</span>
+                    <span className="repo-name">All sources</span>
                   </span>
-                  <span className="repo-option-meta">Ask across all {readyCount} ready repositories</span>
+                  <span className="repo-option-meta">
+                    Ask across all {readyCount} ready repositories and every Jira project
+                  </span>
                 </span>
-                {selected === null && <Icon name="check" />}
+                {everything && <Icon name="check" />}
               </button>
             )}
 
-            {shown.map((repo) => {
-              const isSelected = repo.fullName === selected;
-              const stage = repo.ingestion ? STAGES[repo.ingestion.stage]?.label : undefined;
-              return (
-                <button
-                  key={repo.fullName}
-                  className={`repo-option ${repo.status}`}
-                  aria-current={isSelected}
-                  title={repo.status === "ready" ? repo.description : "Show the ingestion"}
-                  onClick={() => {
-                    if (repo.status === "ready") {
-                      choose(repo.fullName);
-                    } else {
-                      setOpen(false);
-                      onShowProgress(repo.fullName);
-                    }
-                  }}
-                >
-                  <Icon name={repo.status === "failed" ? "alert" : "repo"} />
-                  <span className="repo-option-text">
-                    <span className="repo-option-name">
-                      <RepoName fullName={repo.fullName} />
-                    </span>
-                    {repo.status === "ingesting" ? (
-                      <>
-                        <span className="repo-option-meta">
-                          Ingesting · {stage} · {ingestionPercent(repo)}%
-                        </span>
-                        <span className="progress thin" aria-hidden>
-                          <span style={{ width: `${ingestionPercent(repo)}%` }} />
-                        </span>
-                      </>
-                    ) : repo.status === "failed" ? (
-                      <span className="repo-option-meta">Stopped at “{stage}” · show details</span>
-                    ) : (
-                      <span className="repo-option-meta">
-                        {[
-                          repo.language,
-                          formatCount(repo.commits, "commit"),
-                          formatCount(repo.pullRequests, "PR"),
-                          repo.lastSyncedAt ? `synced ${timeAgo(repo.lastSyncedAt)}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    )}
-                  </span>
-                  {isSelected && <Icon name="check" />}
-                </button>
-              );
-            })}
+            {repositories.length > 0 && <p className="repo-group">Repositories</p>}
+            {repositories.map(row)}
+            {projects.length > 0 && <p className="repo-group">Jira projects</p>}
+            {projects.map(row)}
 
-            {shown.length === 0 && <p className="repo-empty">No repositories match “{query.trim()}”.</p>}
+            {shown.length === 0 && <p className="repo-empty">Nothing matches “{query.trim()}”.</p>}
           </div>
 
           <div className="repo-footer">
@@ -178,7 +191,7 @@ export default function RepoPicker({ repos, selected, onSelect, onAdd, onShowPro
               }}
             >
               <Icon name="plus" />
-              Add repository
+              Add a repository or Jira project
             </button>
           </div>
         </div>
