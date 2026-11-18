@@ -12,7 +12,7 @@ Signatures and return models are the same either way.
 import re
 from datetime import date
 
-from retrieval import neo4j_search, stub_data
+from retrieval import neo4j_search, scope as source_scope, stub_data
 from retrieval.backend import use_neo4j
 from retrieval.models import CommitHit, PullRequestHit
 from retrieval.period import within
@@ -43,7 +43,7 @@ def _scope(repo: str | None, component: str | None) -> tuple[bool, str | None]:
 
 def search_commits_by_topic(
     topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
-    since: date | None = None, until: date | None = None,
+    since: date | None = None, until: date | None = None, repos: list[str] | None = None,
 ) -> list[CommitHit]:
     """Find commits whose changes are about a topic, by meaning rather than exact words.
 
@@ -60,6 +60,8 @@ def search_commits_by_topic(
         component: Restrict to one component ("cache" or "owner/repo:cache").
         limit: Maximum hits to return.
         since: Only commits from this date on (YYYY-MM-DD), for a time limit in the question.
+        repos: Restrict to these repositories; the app's selection. Overrides nothing by itself:
+            a single `repo` still narrows further.
         until: Only commits before this date (YYYY-MM-DD); the date itself is not included.
 
     Returns:
@@ -77,14 +79,15 @@ def search_commits_by_topic(
         if component:  # "the issue tracker subsystem" -> its component key, as the expert lookups do
             component = resolve_component_key(component, repo) or component
         return neo4j_search.search_commits(topic, repo=repo, component=component, limit=limit,
-                                           since=since, until=until)
+                                           repos=repos, since=since, until=until)
     valid, component_key = _scope(repo, component)
     if not valid:
         return []
     topic_terms = _terms(topic)
+    selected = source_scope.allowed(repo, repos)
     hits = []
     for c in stub_data.COMMITS:
-        if repo and c.repo != repo:
+        if selected and c.repo not in selected:
             continue
         if component_key and component_key not in c.component_keys:
             continue
@@ -99,7 +102,7 @@ def search_commits_by_topic(
 
 def search_prs_by_topic(
     topic: str, repo: str | None = None, component: str | None = None, limit: int = 10,
-    since: date | None = None, until: date | None = None,
+    since: date | None = None, until: date | None = None, repos: list[str] | None = None,
 ) -> list[PullRequestHit]:
     """Find pull requests about a topic, including who reviewed them.
 
@@ -115,6 +118,7 @@ def search_prs_by_topic(
         limit: Maximum hits to return.
         since: Only pull requests opened from this date on (YYYY-MM-DD).
         until: Only pull requests opened before this date (YYYY-MM-DD).
+        repos: Restrict to these repositories; the app's selection.
 
     Returns:
         PullRequestHits, most similar first. Empty if nothing matches or the
@@ -130,9 +134,10 @@ def search_prs_by_topic(
     if not valid:
         return []
     topic_terms = _terms(topic)
+    selected = source_scope.allowed(repo, repos)
     hits = []
     for pr in stub_data.PULL_REQUESTS:
-        if repo and pr.repo != repo:
+        if selected and pr.repo not in selected:
             continue
         if component_key and component_key not in pr.component_keys:
             continue

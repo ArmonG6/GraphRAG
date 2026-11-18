@@ -118,7 +118,10 @@ def test_resolve_takes_names_as_people_say_them_or_full_keys():
     assert nt.resolve_component_key(f"{REPO}:checker", driver=driver) == f"{REPO}:checker"
     assert nt.resolve_component_key("jira", driver=driver) is None
     # a full key is one lookup on the key; names read the components (of the given repo, if any)
-    assert [params for _, params in driver.calls] == [{"repo": None}, {"key": f"{REPO}:checker"}, {"repo": None}]
+    # $repos (the app's selection) is always passed, and is None when nothing is selected.
+    assert [params for _, params in driver.calls] == [
+        {"repo": None, "repos": None}, {"key": f"{REPO}:checker"}, {"repo": None, "repos": None},
+    ]
 
 
 def test_an_exact_key_is_never_matched_to_another_component():
@@ -133,7 +136,7 @@ def test_an_exact_key_is_never_matched_to_another_component():
 def test_a_full_key_that_does_not_exist_is_matched_by_name_in_its_repo():
     driver = FakeDriver()
     assert nt.resolve_component_key(f"{REPO}:matcher", driver=driver) == f"{REPO}:matchers"
-    assert driver.calls[-1][1] == {"repo": REPO}
+    assert driver.calls[-1][1] == {"repo": REPO, "repos": [REPO]}
 
 
 def test_experts_come_back_best_first_as_expert_rows():

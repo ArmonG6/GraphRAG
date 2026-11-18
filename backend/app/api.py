@@ -15,6 +15,7 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import TextIO
 
 from fastapi import FastAPI, HTTPException
@@ -40,11 +41,26 @@ class ChatTurn(BaseModel):
     content: str
 
 
+class Selection(BaseModel):
+    """The sources selected in the app's header: what the answer may come from.
+
+    Empty (or absent) means every source, which is how the app behaved before the picker.
+    A Jira project is "<site host>/<PROJECTKEY>", e.g. "acme.atlassian.net/SCRUM".
+    """
+
+    repos: list[str] = Field(default_factory=list, description='Repositories, "owner/name".')
+    jira_projects: list[str] = Field(default_factory=list, description='Jira projects, "<site>/<KEY>".')
+
+
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1)
     history: list[ChatTurn] = Field(
         default_factory=list,
         description="Earlier turns, oldest first. A follow-up question is rewritten from the last few to stand on its own.",
+    )
+    selection: Selection | None = Field(
+        default=None,
+        description="Sources selected in the app. Without it the answer may use everything in the graph.",
     )
 
 
@@ -99,6 +115,124 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+# --- Sources: the repositories and Jira projects the app knows about --------------------
+
+class Source(BaseModel):
+    """One row of public.sources (ingestion/sources.sql)."""
+
+    id: int
+    kind: str = Field(description='"github" or "jira".')
+    external_id: str = Field(description='"owner/name" for a repository, "<site>/<KEY>" for a Jira project.')
+    label: str | None = None
+    site: str | None = None
+    project_key: str | None = None
+    selected: bool = Field(description="Answered from; unselected sources are kept but ignored.")
+    last_synced_at: datetime | None = None
+    last_error: str | None = None
+
+
+class SourcesResponse(BaseModel):
+    available: bool = Field(description="False when the registry cannot be read; the app keeps its own list.")
+    sources: list[Source] = Field(default_factory=list)
+    error: str | None = None
+
+
+class SourceCreate(BaseModel):
+    kind: str = Field(pattern="^(github|jira)$")
+    external_id: str | None = Field(default=None, description='A repository: "owner/name" or its GitHub URL.')
+    site: str | None = Field(default=None, description="A Jira project's site host, e.g. acme.atlassian.net.")
+    project_key: str | None = None
+
+
+class SourceUpdate(BaseModel):
+    selected: bool
+
+
+UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
+               "python setup_db.py --source both in backend/ingestion.")
+
+
+def _registry():
+    """(connection, ingestion.sources module), or a 503 explaining what to start."""
+    from ingestion import sources
+
+    try:
+        conn = sources.connect()
+    except Exception as error:
+        log.warning("Sources registry unavailable: %s", error)
+        raise HTTPException(status_code=503, detail=UNAVAILABLE)
+    try:
+        if sources.ensure_schema(conn):
+            log.info("Created public.sources from sources.sql")
+        return conn, sources
+    except Exception:
+        conn.close()
+        raise
+
+
+@app.get("/sources", response_model=SourcesResponse)
+def get_sources(selected: bool | None = None) -> SourcesResponse:
+    """Every repository and Jira project in the registry, oldest first."""
+    try:
+        conn, sources = _registry()
+    except HTTPException as error:
+        return SourcesResponse(available=False, error=error.detail)
+    try:
+        with conn.cursor() as cur:
+            rows = sources.list_sources(cur, selected=selected)
+        return SourcesResponse(available=True, sources=[Source(**row) for row in rows])
+    finally:
+        conn.close()
+
+
+@app.post("/sources", response_model=Source, status_code=201)
+def add_source(request: SourceCreate) -> Source:
+    """Register a repository or a Jira project. Ingesting it is a separate step (run.py)."""
+    conn, sources = _registry()
+    try:
+        with conn.cursor() as cur:
+            if request.kind == sources.GITHUB:
+                if not request.external_id:
+                    raise HTTPException(status_code=422, detail='A repository needs external_id "owner/name".')
+                try:
+                    external_id = sources.github_id(request.external_id)
+                except sources.SourceConfigError as error:
+                    raise HTTPException(status_code=422, detail=str(error))
+                source_id = sources.upsert_source(cur, sources.GITHUB, external_id, label=external_id)
+            else:
+                if not request.site or not request.project_key:
+                    raise HTTPException(status_code=422,
+                                        detail="A Jira project needs site and project_key.")
+                host = sources.site_host(request.site)
+                external_id = sources.jira_id(host, request.project_key)
+                source_id = sources.upsert_source(
+                    cur, sources.JIRA, external_id, label=f"{request.project_key.upper()} ({host})",
+                    site=host, project_key=request.project_key.upper(),
+                )
+            conn.commit()
+            row = next(s for s in sources.list_sources(cur) if s["id"] == source_id)
+        return Source(**row)
+    finally:
+        conn.close()
+
+
+@app.patch("/sources/{source_id}", response_model=Source)
+def update_source(source_id: int, request: SourceUpdate) -> Source:
+    """Select or deselect a source: questions are answered only from the selected ones."""
+    conn, sources = _registry()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE sources SET selected = %s WHERE id = %s RETURNING id",
+                        (request.selected, source_id))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail=f"No source with id {source_id}.")
+            conn.commit()
+            row = next(s for s in sources.list_sources(cur) if s["id"] == source_id)
+        return Source(**row)
+    finally:
+        conn.close()
+
+
 FAILED_DETAIL = "The answer could not be generated. Check the backend logs."
 
 
@@ -121,17 +255,28 @@ def to_response(state: PipelineState) -> ChatResponse:
 def chat(request: ChatRequest) -> ChatResponse:
     try:
         history = [Turn(turn.role, turn.content) for turn in request.history]
-        state = answer_question(request.question, get_chat_model(), history=history)
+        state = answer_question(request.question, get_chat_model(), history=history,
+                                scope=to_scope(request.selection))
     except Exception:
         log.exception("Pipeline failed for question %r", request.question)
         raise HTTPException(status_code=502, detail=FAILED_DETAIL)
     return to_response(state)
 
 
-def _progress_lines(question: str, history: list[Turn]) -> Iterator[str]:
+def to_scope(selection: Selection | None):
+    """The request's selection as the pipeline's Scope; None (everything) when it is absent or empty."""
+    if selection is None:
+        return None
+    from retrieval.scope import Scope
+
+    scope = Scope.from_selection(selection.repos, selection.jira_projects)
+    return None if scope.is_everything else scope
+
+
+def _progress_lines(question: str, history: list[Turn], scope=None) -> Iterator[str]:
     """NDJSON lines: step events as the pipeline runs, then the answer (or an error)."""
     try:
-        for event in stream_question(question, get_chat_model(), history=history):
+        for event in stream_question(question, get_chat_model(), history=history, scope=scope):
             if event["type"] == "done":
                 event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
             yield json.dumps(event) + "\n"
@@ -149,5 +294,6 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     {"type": "error", "message": ...}. See app/llm/progress.py.
     """
     history = [Turn(turn.role, turn.content) for turn in request.history]
-    return StreamingResponse(_progress_lines(request.question, history), media_type="application/x-ndjson",
+    return StreamingResponse(_progress_lines(request.question, history, to_scope(request.selection)),
+                             media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

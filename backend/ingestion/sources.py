@@ -233,6 +233,20 @@ def jira_id(site, project_key):
 # ---------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------
+# Used when PG_DSN isn't set: the Docker Postgres from USAGE.md, password via PGPASSWORD.
+# The same defaults as ingest.py, so the API and the ingestion read one database.
+DB = dict(host="localhost", port=5433, dbname="rag_db", user="postgres")
+
+
+def connect(schema="public"):
+    """The rag_db connection the registry lives in, for callers that have no connection yet."""
+    import psycopg2  # imported here: the parsing helpers above need no database driver
+
+    options = f"-c search_path={schema}"
+    dsn = os.environ.get("PG_DSN")
+    return psycopg2.connect(dsn, options=options) if dsn else psycopg2.connect(options=options, **DB)
+
+
 def ensure_schema(conn):
     """
     Create public.sources if the database has not seen sources.sql yet. Safe to call

@@ -114,7 +114,7 @@ def time_window(plan: QueryPlan, today: date | None = None) -> TimeWindow | None
 
 
 def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
-                        today: date | None = None) -> PipelineState:
+                        today: date | None = None, scope=None) -> PipelineState:
     """Follow graph relationships from the person and/or component the question names.
 
     Callers only route here when the plan names at least one of them. The repo
@@ -146,11 +146,12 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
             reason=f'The question names "{plan.person}", so find who that is and what they have worked on{during}.')
     if not plan.component:
         return update
-    key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
+    key = traversal.resolve_component_key(  # the lookups get the exact key
+        plan.component, plan.repo, repos=list(scope.repos) if scope and scope.repos else None)
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
-        found = retrieve_topical(topical, calls, today=today, search_reason=(
+        found = retrieve_topical(topical, calls, today=today, scope=scope, search_reason=(
             f'No component is called "{plan.component}", so search commit summaries for it instead.'))
         # The search kept to the time limit too, and its notes say how.
         notes = found["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
@@ -186,7 +187,8 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
 
 
 def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
-                     search_reason: str | None = None, today: date | None = None) -> PipelineState:
+                     search_reason: str | None = None, today: date | None = None,
+                     scope=None) -> PipelineState:
     """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
 
     Search finds what the question is about; the expertise scores come from each
@@ -206,18 +208,20 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     notes = [] if window else _time_notes(plan)
     if window:
         log.info('   time limit "%s": %s', window.phrase, window.describe())
-    component = traversal.resolve_component_key(plan.component, plan.repo) if plan.component else None
+    selected = list(scope.repos) if scope and scope.repos else None
+    component = (traversal.resolve_component_key(plan.component, plan.repo, repos=selected)
+                 if plan.component else None)
     if plan.component and component is None:
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
-    scope = {"topic": topic, "repo": plan.repo, "component": component}
+    filters = {"topic": topic, "repo": plan.repo, "component": component, "repos": selected}
     dates = {"since": window.since, "until": window.until} if window else {}
     during = f" from {window.describe()}" if window else ""
     commit_hits = calls.run(
-        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope, **dates,
+        "search_commits_by_topic", vector_search.search_commits_by_topic, **filters, **dates,
         reason=search_reason or f'Find the commits{during} whose summaries are closest in meaning to "{topic}".')
     pr_hits = calls.run(
-        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope, **dates,
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **filters, **dates,
         reason=f'Find pull requests{during} about "{topic}", which also show who reviewed the work.')
     earlier: list[CommitHit] = []
     if window:
@@ -225,7 +229,7 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
                      f"{window.describe()}. Expert scores cover each person's whole history.")
         if not commit_hits and not pr_hits:
             latest = calls.run(
-                "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
+                "search_commits_by_topic", vector_search.search_commits_by_topic, **filters,
                 reason=f'Nothing from {window.describe()} matched "{topic}", so find the latest matching work '
                        "from any time.")
             earlier = sorted((hit for hit in latest if not within(hit.committed_at, window.since, window.until)),
@@ -398,8 +402,12 @@ def route_after_query(state: PipelineState) -> str:
     return "assemble" if result is not None and result.ok else "query_failed"
 
 
-def build_pipeline(llm: BaseChatModel):
-    """Build the compiled LangGraph pipeline. `llm` is used for every LLM step."""
+def build_pipeline(llm: BaseChatModel, scope=None):
+    """Build the compiled LangGraph pipeline. `llm` is used for every LLM step.
+
+    `scope` (retrieval.scope.Scope) is the sources the app has selected: the classifier's
+    repository guess is kept inside it, and every lookup that can be is limited to it.
+    """
 
     def understand(state: PipelineState) -> PipelineState:
         history = state.get("history") or []
@@ -418,6 +426,8 @@ def build_pipeline(llm: BaseChatModel):
     def classify(state: PipelineState) -> PipelineState:
         start = time.perf_counter()
         plan = classify_question(state["question"], llm)
+        if scope is not None:
+            plan = scope.constrain(plan)
         log.info("1. Classify (LLM, %.1fs): %s", time.perf_counter() - start, describe_plan(plan))
         if plan.reason:
             log.info("   why: %s", plan.reason)
@@ -426,7 +436,7 @@ def build_pipeline(llm: BaseChatModel):
     def search(state: PipelineState) -> PipelineState:
         log.info('2. Search for "%s"', state["plan"].topic_text)
         start = time.perf_counter()
-        update = retrieve_topical(state["plan"])
+        update = retrieve_topical(state["plan"], scope=scope)
         _log_found(update, time.perf_counter() - start)
         return update
 
@@ -435,7 +445,7 @@ def build_pipeline(llm: BaseChatModel):
         named = [f'{label} "{value}"' for label, value in (("person", plan.person), ("component", plan.component)) if value]
         log.info("2. Look up %s in the graph", " and ".join(named))
         start = time.perf_counter()
-        update = retrieve_structural(plan)
+        update = retrieve_structural(plan, scope=scope)
         _log_found(update, time.perf_counter() - start)
         return update
 
@@ -543,7 +553,7 @@ def evidence_for(state: PipelineState) -> Evidence:
 # --- Entry point ----------------------------------------------------------------------
 
 def answer_question(question: str, llm: BaseChatModel | None = None, *,
-                    history: Sequence[Turn] = ()) -> PipelineState:
+                    history: Sequence[Turn] = (), scope=None) -> PipelineState:
     """Answer one question end to end. Returns the final pipeline state.
 
     `history` is the chat before this question, oldest first; with it, a follow-up is
@@ -558,7 +568,7 @@ def answer_question(question: str, llm: BaseChatModel | None = None, *,
     log.info('=== Question: "%s" (model: %s%s)', question,
              getattr(llm, "model_name", None) or type(llm).__name__, after)
     start = time.perf_counter()
-    state = build_pipeline(llm).invoke({"question": question, "history": list(history)})
+    state = build_pipeline(llm, scope).invoke({"question": question, "history": list(history)})
     log.info("=== Done in %.1fs", time.perf_counter() - start)
     return state
 

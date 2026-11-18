@@ -267,8 +267,9 @@ def run(session, cypher: str, rows: list[dict]):
 # --------------------------------------------------------------------------- #
 # Steps
 # --------------------------------------------------------------------------- #
-def sync_nodes(conn, session, name: str, batch: int):
-    label, query = NODE_STEPS[name]
+def sync_nodes(conn, session, name: str, batch: int, steps=None):
+    """steps lets another source (sync_jira_graph.py) reuse this with its own definitions."""
+    label, query = (steps or NODE_STEPS)[name]
     cypher = f"UNWIND $rows AS row MERGE (n:{q(label)} {{pg_id: row.pg_id}}) SET n += row.props"
     total = 0
     for rows in stream(conn, name, query, batch):
@@ -290,9 +291,9 @@ def sync_nodes(conn, session, name: str, batch: int):
     print(f"  nodes  :{label:<11} {total:>9,} rows")
 
 
-def sync_rels(conn, session, name: str, batch: int):
-    from_label, rel, to_label, query = REL_STEPS[name]
-    keyed = name in KEYED_RELS
+def sync_rels(conn, session, name: str, batch: int, steps=None, keyed_rels=None):
+    from_label, rel, to_label, query = (steps or REL_STEPS)[name]
+    keyed = name in (KEYED_RELS if keyed_rels is None else keyed_rels)
     # Keyed rels carry their own pg_id so several parallel edges between the same two nodes
     # (e.g. multiple reviews by one user on one PR) stay distinct.
     merge_pattern = (

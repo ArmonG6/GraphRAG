@@ -197,10 +197,12 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
     monkeypatch.setenv("RETRIEVAL_BACKEND", "neo4j")
     calls = []
     monkeypatch.setattr(neo4j_search, "search_commits",
-                        lambda topic, repo=None, component=None, limit=10, since=None, until=None:
+                        lambda topic, repo=None, component=None, limit=10, since=None, until=None,
+                        repos=None:
                         calls.append((topic, repo, component, limit, since, until)) or [])
     monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
-                        lambda component, repo=None: f"{REPO}:cache" if component == "the cache module" else None)
+                        lambda component, repo=None, repos=None:
+                        f"{REPO}:cache" if component == "the cache module" else None)
     monkeypatch.setattr(neo4j_traversal, "get_experts_for_component", lambda component, limit=5: ["expert", component, limit])
     monkeypatch.setattr(neo4j_traversal, "get_component_contributors",
                         lambda component, since=None, until=None: ["contributor", component, since, until])

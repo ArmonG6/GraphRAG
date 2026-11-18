@@ -15,7 +15,7 @@ Merge commits (2+ parents) are skipped: they repeat other commits' work and cred
 import logging
 import time
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from langchain_core.embeddings import Embeddings
 from neo4j import READ_ACCESS, Driver
@@ -24,6 +24,7 @@ from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME
 from retrieval.backend import get_graph_driver
 from retrieval.components import component_keys
+from retrieval import scope
 from retrieval.models import CommitHit, CommitRef
 from retrieval.people import contributor_for
 from retrieval.period import start_of
@@ -40,7 +41,7 @@ MATCH (c:Commit)
   SEARCH c IN (VECTOR INDEX {INDEX_NAME} FOR $vector LIMIT $k) SCORE AS score
 WITH c, score WHERE count {{ (c)-[:PARENT]->() }} <= 1
 MATCH (c)-[:IN]->(r:Repository)
-WHERE $repo IS NULL OR r.full_name = $repo
+WHERE ($repo IS NULL OR r.full_name = $repo) AND ($repos IS NULL OR r.full_name IN $repos)
 OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
 OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
 WITH c, score, r, u, collect(f.path) AS paths
@@ -65,6 +66,7 @@ ORDER BY score DESC
 SEARCH_COMMITS_IN_PERIOD = """
 MATCH (c:Commit)-[:IN]->(r:Repository)
 WHERE c.embedding IS NOT NULL AND ($repo IS NULL OR r.full_name = $repo)
+  AND ($repos IS NULL OR r.full_name IN $repos)
   AND count { (c)-[:PARENT]->() } <= 1
 WITH c, r, vector.similarity.cosine(c.embedding, $vector) AS score
 WITH collect({c: c, r: r, score: score}) AS scored, max(score) AS best, percentileCont(score, 0.5) AS typical
@@ -153,6 +155,7 @@ def search_commits(
     component: str | None = None,
     limit: int = 10,
     *,
+    repos: Sequence[str] | None = None,
     since: date | None = None,
     until: date | None = None,
     driver: Driver | None = None,
@@ -162,11 +165,17 @@ def search_commits(
 
     Without a time limit this uses the vector index. With `since` and/or `until` it keeps only
     commits from that period that clearly match the topic (see SEARCH_COMMITS_IN_PERIOD).
+    `repos` limits the search to the selected repositories; a component key naming another
+    repository finds nothing.
     """
     if not topic or not topic.strip() or limit < 1:
         return []
     timed = since is not None or until is not None
     repo, folder = _split_component(component, repo)
+    selected = scope.allowed(repo, repos)
+    if repo is not None and selected is not None and repo not in selected:
+        log.info("   %s is not one of the selected repositories; no search", repo)
+        return []
     embedder = embedder or get_embedder()
     start = time.perf_counter()
     vector = embedder.embed_query(topic.strip())
@@ -175,7 +184,9 @@ def search_commits(
 
     driver = driver or get_graph_driver()
     start = time.perf_counter()
-    query, params = SEARCH_COMMITS, {"vector": vector, "k": k, "repo": repo}
+    query, params = SEARCH_COMMITS, {
+        "vector": vector, "k": k, "repo": repo, "repos": list(selected) if selected else None,
+    }
     if timed:
         query, params = SEARCH_COMMITS_IN_PERIOD, params | {"since": start_of(since), "until": start_of(until)}
     with driver.session(default_access_mode=READ_ACCESS) as session:

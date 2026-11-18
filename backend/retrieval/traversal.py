@@ -9,7 +9,7 @@ Docstrings are written for the LLM that chooses between tools.
 
 from datetime import date, datetime
 
-from retrieval import neo4j_traversal, stub_data
+from retrieval import neo4j_traversal, scope as source_scope, stub_data
 from retrieval.backend import use_neo4j
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 from retrieval.period import within
@@ -17,17 +17,20 @@ from retrieval.period import within
 RECENT_COMMITS_IN_PROFILE = neo4j_traversal.RECENT_COMMITS_IN_PROFILE  # the same for both backends
 
 
-def resolve_component_key(component: str, repo: str | None = None) -> str | None:
+def resolve_component_key(component: str, repo: str | None = None,
+                          repos: list[str] | None = None) -> str | None:
     """Turn a component name ("cache") or full key ("owner/repo:cache") into a component_key.
 
     Returns None if no component matches. On Neo4j, names are matched the way people say them
     ("the issue tracker subsystem" finds "issuetracker"; see retrieval.components.match_component).
+    `repos` limits the names to those repositories.
     """
     if use_neo4j():
-        return neo4j_traversal.resolve_component_key(component, repo)
+        return neo4j_traversal.resolve_component_key(component, repo, repos=repos)
+    selected = source_scope.allowed(repo, repos)
     wanted = component.strip().strip("/").lower()
     for key, name in stub_data.COMPONENTS.items():
-        if repo and not key.startswith(f"{repo}:"):
+        if selected and key.split(":", 1)[0] not in selected:
             continue
         if wanted in (key.lower(), name.lower()):
             return key
