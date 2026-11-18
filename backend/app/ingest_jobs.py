@@ -49,7 +49,9 @@ def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
 
     The graph projection is only included when Neo4j is configured: without NEO4J_URI
     there is nowhere to project it to, and failing the whole job over that would hide a
-    successful Postgres ingestion.
+    successful Postgres ingestion. After the projection, expertise.py builds the components
+    and scores the graph needs; `enrich=True` also summarizes and embeds pull requests,
+    which `run.py` does not do on its own.
     """
     python = sys.executable
     if kind == "github":
@@ -57,15 +59,25 @@ def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
         if not enrich:
             ingest.append("--skip-enrich")
         steps = [ingest]
+        if enrich:
+            # run.py summarizes commits; pull requests and the vectors that search uses are
+            # separate jobs, and both must land before the graph is projected.
+            steps.append([python, "ingestion/summarize_prs.py"])
+            steps.append([python, "-m", "ingestion.embed_summaries"])
         graph = [python, "ingestion/sync_github_graph.py"]
+        # Components and expertise scores are not in Postgres: expertise.py writes them into
+        # the graph, and without it every "who knows this component" question finds nothing.
+        after_graph = [[python, "ingestion/expertise.py"]]
     elif kind == "jira":
         ingest = [python, "ingestion/run.py", "--source", "jira", "--project", target]
         steps = [ingest]
         graph = [python, "ingestion/sync_jira_graph.py"]
+        after_graph = []
     else:
         raise ValueError(f"Unknown source kind {kind!r}")
     if os.environ.get("NEO4J_URI"):
         steps.append(graph)
+        steps.extend(after_graph)
     return steps
 
 

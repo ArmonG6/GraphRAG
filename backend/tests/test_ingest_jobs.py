@@ -54,8 +54,49 @@ def test_the_graph_is_refreshed_after_a_successful_ingest(monkeypatch, kind, scr
     monkeypatch.setenv("NEO4J_URI", "neo4j://example")
     steps = ingest_jobs.command(kind, "a/b")
 
-    assert len(steps) == 2
     assert steps[1][1] == f"ingestion/{script}"
+
+
+def test_a_repository_ingest_also_scores_expertise(monkeypatch):
+    """Without expertise.py there are no components or scores, so every expert question fails."""
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command("github", "a/b")
+
+    assert [step[1] for step in steps] == ["ingestion/run.py", "ingestion/sync_github_graph.py",
+                                           "ingestion/expertise.py"]
+
+
+def test_a_jira_ingest_needs_no_expertise(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command("jira", "s/ABC")
+
+    assert all("expertise" not in step[1] for step in steps)
+
+
+def test_enriching_also_summarizes_and_embeds_pull_requests(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command("github", "a/b", enrich=True)
+
+    assert [step[1] for step in steps] == [
+        "ingestion/run.py", "ingestion/summarize_prs.py", "-m", "ingestion/sync_github_graph.py",
+        "ingestion/expertise.py",
+    ]
+    assert steps[2][2] == "ingestion.embed_summaries"
+
+
+def test_without_neo4j_nothing_is_projected(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    steps = ingest_jobs.command("github", "a/b", enrich=True)
+
+    assert [step[1] for step in steps] == ["ingestion/run.py", "ingestion/summarize_prs.py", "-m"]
 
 
 def test_an_unknown_kind_is_refused():
