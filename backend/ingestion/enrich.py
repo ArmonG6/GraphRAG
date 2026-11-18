@@ -79,9 +79,10 @@ def load_settings():
 
 
 def connect():
-    """Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB."""
+    """Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB. GitHub tables are in public."""
+    options = "-c search_path=public"
     dsn = os.environ.get("PG_DSN")
-    return psycopg2.connect(dsn) if dsn else psycopg2.connect(**DB)
+    return psycopg2.connect(dsn, options=options) if dsn else psycopg2.connect(options=options, **DB)
 
 
 def openrouter_key():
