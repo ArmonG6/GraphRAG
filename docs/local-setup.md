@@ -174,8 +174,14 @@ python -m app.llm.chain --neo4j "Jira API token authentication"
 Terminal 1, from `backend` with the virtual environment active:
 
 ```
-uvicorn app.api:app --port 8000 --env-file .env
+RETRIEVAL_BACKEND=neo4j EMBEDDING_PROVIDER=openrouter \
+  uvicorn app.api:app --port 8000 --env-file .env
 ```
+
+The two variables are set here rather than in `.env` so the test suite (which reads `.env`) keeps
+running against the stub data with no database. `EMBEDDING_PROVIDER` must be the provider the
+commits were embedded with, or every topic search stops with `EmbeddingModelMismatch` — check with
+`/health`, which reports `"model":"configured"` once a key is set.
 
 This terminal shows each step of every question: how it was classified, which commits the search
 found and how long each step took, how big the context for the LLM was, and how many of its facts
@@ -246,8 +252,14 @@ pytest
   `frontend/.env.local` has `VITE_USE_MOCK=false` (restart `npm run dev` after creating it) and
   that `backend/.env` has `RETRIEVAL_BACKEND=neo4j` (restart the API after changing it).
 - **Every question gets "I can only answer questions about this repository's contributors and
-  code".** The API is using its fake LLM. Check `LLM_PROVIDER=openrouter` and `LLM_API_KEY` in
-  `backend/.env`, and that the API was started with `--env-file .env`.
+  code", or the API answers 503 "No language model is configured".** The API is using its fake
+  LLM. Check `LLM_PROVIDER=openrouter` and `LLM_API_KEY` in `backend/.env`, and that the API was
+  started with `--env-file .env`. `/health` says `"model":"none"` while it is missing.
+- **Topic questions find nothing, or the log says `EmbeddingModelMismatch`.** The API's
+  `EMBEDDING_PROVIDER` does not match what embedded the commits. Topic search needs summaries and
+  embeddings first: `enrich.py`, then `embed_commits.py`, then `sync_github_graph.py --only commits`.
+- **Answers are about a repository you never ingested.** Check the picker: with nothing selected
+  the answer covers every source, and `sources.sql` rows survive a reload of the schema.
 - **Answers suddenly fail, or commands can't reach Neo4j.** Docker Desktop may have paused or
   stopped the container. Run `docker start graphrag-neo4j`, or `docker unpause graphrag-neo4j` if
   Docker Desktop shows it as Paused.
