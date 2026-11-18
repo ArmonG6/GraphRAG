@@ -93,6 +93,16 @@ STOPWORDS = {
 
 _LUCENE_SPECIAL = re.compile(r'([+\-!(){}\[\]^"~*?:\\/])')
 
+# An issue key as people write it ("SCRUM-52"). The key is a property, not part of the
+# indexed text, so a question that names one is looked up directly rather than searched.
+ISSUE_KEY = re.compile(r"\b([A-Za-z][A-Za-z0-9_]{1,9})-(\d+)\b")
+
+
+def issue_keys(text: str) -> list[str]:
+    """The issue keys a question names, in the order they appear, without repeats."""
+    found = [f"{project.upper()}-{number}" for project, number in ISSUE_KEY.findall(text or "")]
+    return list(dict.fromkeys(found))
+
 
 def lucene_query(topic: str) -> str:
     """
@@ -104,6 +114,28 @@ def lucene_query(topic: str) -> str:
     if not kept:
         return ""
     return " OR ".join(_LUCENE_SPECIAL.sub(r"\\\1", word) for word in dict.fromkeys(kept))
+
+
+# A question that names an issue key gets that issue, whatever its words are.
+ISSUES_BY_KEY = """
+MATCH (i:JiraIssue)-[:IN]->(p:JiraProject)
+WHERE toUpper(i.key) IN $keys
+  AND ($projects IS NULL OR (p.site + '/' + p.key) IN $projects)
+OPTIONAL MATCH (i)<-[:ASSIGNED_TO]-(a:JiraUser)
+OPTIONAL MATCH (a)-[:SAME_PERSON_AS]->(au:User)
+WITH i, p, a, head(collect(DISTINCT au.login)) AS assignee_login
+OPTIONAL MATCH (i)<-[:REPORTED]-(r:JiraUser)
+OPTIONAL MATCH (r)-[:SAME_PERSON_AS]->(ru:User)
+WITH i, p, a, assignee_login, r, head(collect(DISTINCT ru.login)) AS reporter_login
+RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
+       i.description AS description, i.status AS status, i.issue_type AS issue_type,
+       i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
+       i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
+       i.pg_id AS uid, 2.0 AS score,
+       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+LIMIT $limit
+"""
 
 
 def _person(account_id, name, login) -> JiraPerson | None:
@@ -194,22 +226,41 @@ def search_issues(
     Without the full-text index (no Jira has been projected into the graph yet) there is
     nothing to find, so the result is empty rather than an error.
     """
+    driver = driver or get_graph_driver()
+    found: list[IssueHit] = []
+
+    # An issue the question names by key comes first, exactly as it is.
+    keys = issue_keys(topic)
+    if keys:
+        try:
+            with driver.session(default_access_mode=READ_ACCESS) as session:
+                rows = session.execute_read(
+                    lambda tx: [record.data() for record in tx.run(
+                        ISSUES_BY_KEY, keys=keys, projects=projects or None, limit=max(1, limit))])
+        except Exception as error:  # noqa: BLE001 - a graph without the Jira projection is not a failure
+            if _no_jira(error):
+                return []
+            raise
+        found = [hit for hit in map(to_issue_hit, rows) if hit is not None]
+        log.info("   Jira issues named by key: %s", [hit.key for hit in found])
+
     query = lucene_query(topic)
-    if not query or limit < 1:
-        return []
+    if not query or len(found) >= limit:
+        return found[:limit]
     params = {
         "index": ISSUE_INDEX, "text": query, "projects": projects or None, "limit": max(1, limit),
         "since": start_of(since), "until": start_of(until),
     }
-    driver = driver or get_graph_driver()
     try:
         with driver.session(default_access_mode=READ_ACCESS) as session:
             rows = session.execute_read(lambda tx: [record.data() for record in tx.run(SEARCH_ISSUES, **params)])
     except Exception as error:  # noqa: BLE001 - a graph without the Jira projection is not a failure
         if _no_jira(error):
             log.info("   no Jira issue index in the graph yet; run ingestion/sync_jira_graph.py")
-            return []
+            return found[:limit]
         raise
     hits = [hit for hit in map(to_issue_hit, rows) if hit is not None]
+    seen = {hit.issue_key for hit in found}
+    hits = found + [hit for hit in hits if hit.issue_key not in seen]
     log.info("   Neo4j Jira issue search: %d rows, kept %d", len(rows), min(len(hits), limit))
     return hits[:limit]

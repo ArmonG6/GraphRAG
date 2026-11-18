@@ -326,3 +326,78 @@ def test_a_person_s_issues_are_listed_under_them_and_say_what_they_owe():
     assert "they are assigned it" in context.text
     # Right after the person, before anything else about the repository.
     assert context.text.index("Jira issues for") - context.text.index("Ada Park") < 400
+
+
+# --- Questions that name an issue by key -------------------------------------------------
+
+def test_an_issue_key_is_recognised_however_it_is_written():
+    assert neo4j_issues.issue_keys("What is SCRUM-52 about?") == ["SCRUM-52"]
+    assert neo4j_issues.issue_keys("compare scrum-52 and SCRUM-7, then SCRUM-52") == ["SCRUM-52", "SCRUM-7"]
+    assert neo4j_issues.issue_keys("nothing to see here") == []
+
+
+def test_a_named_issue_is_found_even_when_its_words_are_not_in_the_summary():
+    """SCRUM-52 is a property, not indexed text: a word search for "SCRUM" would miss it."""
+    queries = []
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_read(self, work):
+            return work(self)
+
+        def run(self, cypher, **params):
+            queries.append((cypher, params))
+            if "toUpper(i.key) IN $keys" in cypher:
+                return [fake_record(a_row())]
+            return []
+
+    class FakeRecord:
+        def __init__(self, data):
+            self._data = data
+
+        def data(self):
+            return self._data
+
+    def fake_record(data):
+        return FakeRecord(data)
+
+    class FakeDriver:
+        def session(self, default_access_mode=None):
+            return FakeSession()
+
+    hits = neo4j_issues.search_issues("What is SCRUM-52 about?", driver=FakeDriver())
+
+    assert [hit.key for hit in hits] == ["SCRUM-52"]
+    assert queries[0][1]["keys"] == ["SCRUM-52"]
+
+
+def test_the_key_lookup_respects_the_selected_jira_projects():
+    seen = {}
+
+    class RecordingSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute_read(self, work):
+            return work(self)
+
+        def run(self, cypher, **params):
+            seen["params"] = params
+            return []
+
+    class RecordingDriver:
+        def session(self, default_access_mode=None):
+            return RecordingSession()
+
+    neo4j_issues.search_issues("SCRUM-52", projects=[f"{SITE}/SCRUM"], driver=RecordingDriver())
+
+    # The key lookup is limited like the word search: a hidden project cannot be quoted.
+    assert seen["params"]["projects"] == [f"{SITE}/SCRUM"]
