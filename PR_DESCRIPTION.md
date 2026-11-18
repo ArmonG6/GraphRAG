@@ -1,13 +1,11 @@
 # PR draft — Jira ingestion and selection
 
-**Status: prepared, not published.** Nothing in this file has been pushed or posted. The branch
-`feature/jira-multisource` (27 commits, 65 files, +7,656 −473, head `a9b685a`) is already on
-`origin` and an older PR (#23) is open on it; this is the refreshed text to use when you are ready.
+**Status: this is the description of PR #23**, which is open on `feature/jira-multisource`
+(28 commits, 65 files, head `7c2da0a`). Keep it in sync with the branch.
 
 - **Title:** `Jira ingestion and selection: several repos, several Jira sites, answered from the graph`
 - **Base:** `main` · **Head:** `feature/jira-multisource`
-- **Merge state at the time of writing:** merged up to `main` (which now includes #22), no conflicts.
-- **How to apply:** paste over PR #23's description, or open a PR from the branch if #23 is closed.
+- **Merge state:** merged up to `main` (which includes #22), no conflicts.
 
 ---
 
@@ -63,17 +61,22 @@ source selectable end to end.
 
 ## Verified
 
-- **863 tests** pass; `tsc --noEmit` and `vite build` clean. (673 tests on `main` before #22; this
+- **867 tests** pass; `tsc --noEmit` and `vite build` clean. (673 tests on `main` before #22; this
   branch is merged up to `main`, so #22's tests run here too.)
 - **Database rebuilt from scratch** and re-ingested through `POST /sources/{id}/ingest`:
   234 commits and 166 pull requests (all summarized and embedded), 60 Jira issues, 3 sprints,
   407 changelog rows; the graph projection is 234 commits, 166 PRs, 60 issues.
 - **Pull-request search exercised with real data**, and the repository selection verified both ways:
   the same question scoped to `todocheck` refuses to name another repository's PR.
-- Two regressions introduced by merging `main` (#22) were found by running it and are fixed here:
-  - a missing `pull_request_embedding` index failed every topical question with `IndexNotFound`;
-    a missing index now answers "nothing matched" and logs the setup command;
-  - the pull-request search never received the repository selection on the real backend.
+- Three defects were found by running the merged branch against a real database, and are fixed here:
+  - a missing `pull_request_embedding` index (#22's new vector index) failed every topical question
+    with `IndexNotFound`; a missing index now answers "nothing matched" and logs the setup command;
+  - the pull-request search never received the repository selection on the real backend, so a
+    question about one repository could quote another repository's PRs;
+  - ingestion started from the app stopped before `expertise.py`, leaving a graph with no
+    components or expertise scores: every "who are the main contributors" and "who knows this
+    component" question then answered "nothing found". The job now finishes the pipeline, and
+    `enrich=true` also runs `summarize_prs.py` and `embed_summaries.py`, which `run.py` does not.
 
 ## Running it
 
