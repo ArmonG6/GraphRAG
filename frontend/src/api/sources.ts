@@ -102,6 +102,57 @@ export async function addSource(input: {
   }
 }
 
+// --- Ingestion -------------------------------------------------------------------------
+
+/** One ingestion run started from the app (backend/app/ingest_jobs.py). */
+export interface IngestJob {
+  source_id: number;
+  kind: SourceKind;
+  /** "owner/name" or "<site>/<KEY>". */
+  target: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  started_at: string;
+  finished_at: string | null;
+  /** Why it failed, in one line. */
+  error: string | null;
+  /** The last lines the ingestion printed. */
+  log: string[];
+}
+
+/** Start filling the database for a source. `enrich` also summarizes every commit (LLM, slow). */
+export async function startIngest(
+  id: number,
+  enrich = false,
+): Promise<{ job: IngestJob } | { error: string }> {
+  try {
+    const res = await fetch(`${API_URL}/sources/${id}/ingest?enrich=${enrich}`, { method: "POST" });
+    if (!res.ok) {
+      const detail = (await res.json().catch(() => null)) as { detail?: string } | null;
+      return { error: detail?.detail ?? `The ingestion could not start (${res.status}).` };
+    }
+    return { job: (await res.json()) as IngestJob };
+  } catch {
+    return { error: "The backend is not reachable." };
+  }
+}
+
+/** Every ingestion this backend process is running or has finished. Null when it cannot be read. */
+export async function fetchJobs(signal?: AbortSignal): Promise<IngestJob[] | null> {
+  try {
+    const res = await fetch(`${API_URL}/ingest`, { signal });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { available: boolean; jobs: IngestJob[] };
+    return body.available ? body.jobs : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The job for one source, if there is one. */
+export function jobFor(jobs: IngestJob[], sourceId: number): IngestJob | undefined {
+  return jobs.find((job) => job.source_id === sourceId);
+}
+
 // --- Selection -------------------------------------------------------------------------
 
 export function isEmpty(selection: Selection): boolean {

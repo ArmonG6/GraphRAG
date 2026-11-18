@@ -223,6 +223,30 @@ when it last synced. The API reads and writes it (`GET/POST /sources`, `PATCH /s
 It only ever adds: reloading `schema.sql` or `jira_schema.sql` wipes that source's data, not the
 list.
 
+## Starting an ingestion from the app
+
+`backend/app/ingest_jobs.py` runs the same commands for you, one background job per source:
+
+```bash
+curl -X POST localhost:8000/sources/1/ingest          # start (202), one process, background
+curl "localhost:8000/sources/1/ingest?enrich=true"    # ... and summarize every commit (LLM, slow)
+curl localhost:8000/ingest                            # how it is going
+```
+
+In the UI, adding a repository or Jira project starts it, and clicking a row that says
+"not ingested yet" or "failed" starts (or retries) it. The row then shows "ingesting now…"
+and finally "synced …" or "failed: <why>".
+
+What runs is `run.py --source github|jira …` followed by the graph projection
+(`sync_github_graph.py` / `sync_jira_graph.py`) **when `NEO4J_URI` is set** — without Neo4j
+there is nowhere to project to, and the job still counts as successful.
+
+The API process needs the same settings the command needs: `PGPASSWORD` or `PG_DSN`, and
+`GITHUB_TOKEN` (pull requests cost about 4 requests each; without a token the run stops at
+60 requests an hour, keeps the commits, and says so). Jobs live in the API process: restart
+it and `/ingest` is empty, while `sources.last_synced_at` and `sources.last_error` keep the
+lasting record.
+
 ## Several repositories and projects at once
 
 ```bash

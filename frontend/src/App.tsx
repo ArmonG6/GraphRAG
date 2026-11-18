@@ -7,6 +7,7 @@ import { chatSelection, loadChats, newChat, newId, saveChats, type Chat, type Ch
 import {
   STAGES,
   advanceIngestion,
+  elapsed,
   formatCount,
   ingestionPercent,
   loadRepos,
@@ -19,8 +20,11 @@ import {
   type RepoStatus,
 } from "./api/repos";
 import {
+  fetchJobs,
   fetchSources,
   has,
+  jobFor,
+  startIngest,
   isEmpty,
   loadSelection,
   saveSelection,
@@ -29,6 +33,7 @@ import {
   setSourceSelected,
   toChatSelection,
   toggle,
+  type IngestJob,
   type Selection,
   type Source,
 } from "./api/sources";
@@ -52,6 +57,19 @@ const TOAST_MS = 6000;
 // How often the simulated ingestion moves on.
 const INGESTION_TICK_MS = 250;
 
+// How often a running ingestion is asked how it is doing.
+const JOB_POLL_MS = 2000;
+
+// The sources list is retried a few times before giving up on the backend: see the effect.
+const SOURCES_RETRIES = 4;
+const SOURCES_RETRY_MS = 3000;
+
+/** One line of an error, short enough for a picker row. */
+function short(text: string, limit = 90): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
 // What the backend has done so far for a question, and what it is doing now (null: nothing left),
 // then the answer's text as the model writes it, with the tags it may cite, and how a follow-up was read.
 // lookups and routeReason: what the steps looked up and why, shown under the steps while the answer streams in.
@@ -71,7 +89,8 @@ const STICK_PX = 40;
 // A short message above the composer, with one action.
 type Toast =
   | { kind: "deleted"; chatId: string; wasOpen: boolean } // Undo restores the chat, and reopens it if it was open
-  | { kind: "ready"; repo: string }; // a repository finished ingesting: switch to it
+  | { kind: "ready"; repo: string } // a source finished ingesting: switch to it
+  | { kind: "failed"; text: string }; // an ingestion stopped: say why
 
 function isWideScreen() {
   return window.matchMedia?.(WIDE_SCREEN).matches ?? true;
@@ -112,6 +131,8 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // The sources in public.sources. null until the backend answers, and stays null when it has
   // no registry (no Postgres, or the API is down): the demo data then stands in for it.
   const [registry, setRegistry] = useState<Source[] | null>(null);
+  // Ingestion runs started from this browser. They live in the API process, so they are polled.
+  const [jobs, setJobs] = useState<IngestJob[]>([]);
   // What new questions are about. Empty means every source.
   const [selection, setSelection] = useState<Selection>(loadSelection);
   const [addingRepo, setAddingRepo] = useState(false);
@@ -140,30 +161,34 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // otherwise. The demo rows also carry the simulated ingestion the registry has no equivalent for.
   const pickSources = useMemo<PickSource[]>(() => {
     if (registry) {
-      return registry.map((source) =>
-        source.kind === "jira"
-          ? {
-              kind: "jira" as const,
-              externalId: source.external_id,
-              title: source.project_key ?? source.external_id,
-              subtitle: source.site ?? "",
-              meta: source.last_synced_at ? `synced ${timeAgo(source.last_synced_at)}` : "not ingested yet",
-            }
-          : {
-              kind: "github" as const,
-              externalId: source.external_id,
-              title: source.external_id.split("/")[1] ?? source.external_id,
-              subtitle: source.external_id.split("/")[0] ?? "",
-              meta: source.last_error
-                ? "the last ingestion failed"
-                : source.last_synced_at
-                  ? `synced ${timeAgo(source.last_synced_at)}`
-                  : "not ingested yet",
-            },
-      );
+      return registry.map((source) => {
+        const job = jobFor(jobs, source.id);
+        const running = job?.status === "running" || job?.status === "queued";
+        const failed = job?.status === "failed";
+        // What the row says about ingestion: the run in this browser first, then what the
+        // database recorded from an earlier one.
+        const meta = running
+          ? `ingesting now… (${elapsed(job!.started_at)})`
+          : failed
+            ? `failed: ${short(job!.error ?? "unknown error")}`
+            : source.last_error
+              ? `failed: ${short(source.last_error)}`
+              : source.last_synced_at
+                ? `synced ${timeAgo(source.last_synced_at)}`
+                : "not ingested yet — click to ingest";
+        return {
+          kind: source.kind,
+          externalId: source.external_id,
+          title: source.kind === "jira" ? source.project_key ?? source.external_id : source.external_id.split("/")[1] ?? source.external_id,
+          subtitle: source.kind === "jira" ? source.site ?? "" : source.external_id.split("/")[0] ?? "",
+          status: running ? ("ingesting" as const) : failed ? ("failed" as const) : ("ready" as const),
+          meta,
+        };
+      });
     }
     return repos.map((repo) => ({
       kind: "github" as const,
+      demo: true,
       externalId: repo.fullName,
       title: repo.fullName.split("/")[1] ?? repo.fullName,
       subtitle: repo.fullName.split("/")[0] ?? "",
@@ -179,29 +204,82 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
         .filter(Boolean)
         .join(" · "),
     }));
-  }, [registry, repos]);
+  }, [registry, repos, jobs]);
 
   // The real list of sources, once. Without one, the demo repositories are all the app knows.
+  const refreshSources = useCallback(
+    async (signal?: AbortSignal, initial = false) => {
+      const response = await fetchSources(signal);
+      if (!response?.available) return false;
+      setRegistry(response.sources);
+      if (!initial) return true;
+      // The registry's own selection is the default: it is what `run.py --all` ingests too.
+      const chosen = response.sources.filter((s) => s.selected);
+      if (chosen.length > 0) {
+        setSelection({
+          repos: chosen.filter((s) => s.kind === "github").map((s) => s.external_id),
+          jiraProjects: chosen.filter((s) => s.kind === "jira").map((s) => s.external_id),
+        });
+      }
+      return true;
+    },
+    [],
+  );
+
+  // Loaded once, with a few retries: the API is often started next to the UI, and a page
+  // that loaded a second early would otherwise sit on the demo data for good.
   useEffect(() => {
     const controller = new AbortController();
-    fetchSources(controller.signal)
-      .then((response) => {
-        if (!response?.available) return;
-        setRegistry(response.sources);
-        // The registry's own selection is the default: it is what `run.py --all` ingests too.
-        const chosen = response.sources.filter((s) => s.selected);
-        if (chosen.length > 0) {
-          setSelection({
-            repos: chosen.filter((s) => s.kind === "github").map((s) => s.external_id),
-            jiraProjects: chosen.filter((s) => s.kind === "jira").map((s) => s.external_id),
-          });
-        }
-      })
-      .catch(() => {
-        // No registry (or the request was cancelled): keep the demo data.
-      });
-    return () => controller.abort();
-  }, []);
+    let cancelled = false;
+    async function load(attempt: number) {
+      const ok = await refreshSources(controller.signal, true).catch(() => false);
+      if (ok || cancelled) return;
+      if (attempt < SOURCES_RETRIES) {
+        setTimeout(() => void load(attempt + 1), SOURCES_RETRY_MS);
+      }
+    }
+    void load(0);
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [refreshSources]);
+
+  // Ingestion runs live in the API process: ask how they are doing while any is running.
+  const jobsRunning = jobs.some((job) => job.status === "running" || job.status === "queued");
+  const seenJobs = useRef(new Map<number, string>());
+  useEffect(() => {
+    if (!registry || !jobsRunning) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      fetchJobs(controller.signal)
+        .then((latest) => {
+          if (latest) setJobs(latest);
+        })
+        .catch(() => {
+          // The next poll will try again.
+        });
+    }, JOB_POLL_MS);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [registry, jobsRunning]);
+
+  // A run that has just finished: say so, and bring the list up to date (it holds the sync time).
+  useEffect(() => {
+    for (const job of jobs) {
+      if (seenJobs.current.get(job.source_id) === job.status) continue;
+      seenJobs.current.set(job.source_id, job.status);
+      if (job.status === "succeeded") {
+        setToast({ kind: "ready", repo: job.target });
+        void refreshSources();
+      } else if (job.status === "failed") {
+        setToast({ kind: "failed", text: `${job.target} could not be ingested: ${short(job.error ?? "unknown error", 120)}` });
+        void refreshSources();
+      }
+    }
+  }, [jobs, refreshSources]);
 
   useEffect(() => {
     saveRepos(repos);
@@ -404,7 +482,11 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       restoreChat(toast.chatId);
       if (toast.wasOpen) setActiveId(toast.chatId);
     } else if (toast?.kind === "ready") {
-      chooseSelection({ repos: [toast.repo], jiraProjects: [] });
+      // A Jira target is "<site>/<KEY>", a repository "owner/name": the registry knows which.
+      const isJira = registry?.some((s) => s.kind === "jira" && s.external_id === toast.repo) ?? false;
+      chooseSelection(
+        isJira ? { repos: [], jiraProjects: [toast.repo] } : { repos: [toast.repo], jiraProjects: [] },
+      );
     }
     setToast(null);
   }
@@ -416,10 +498,26 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     setProgressFor(fullName);
   }
 
-  // A source the backend registered: it is real, but empty until ingest.py has run for it.
+  // A source the backend registered. Adding one means wanting it: select it and fill it.
   function addSource(source: Source) {
     setRegistry((prev) => [...(prev ?? []), source]);
     setAddingRepo(false);
+    chooseSelection(
+      source.kind === "jira"
+        ? { repos: selection.repos, jiraProjects: [...selection.jiraProjects, source.external_id] }
+        : { repos: [...selection.repos, source.external_id], jiraProjects: selection.jiraProjects },
+    );
+    void ingestSource(source.id, source.external_id);
+  }
+
+  /** Start filling the database for one source, and say what happened if it cannot start. */
+  async function ingestSource(id: number, target: string) {
+    const result = await startIngest(id);
+    if ("error" in result) {
+      setToast({ kind: "failed", text: `${target}: ${result.error}` });
+      return;
+    }
+    setJobs((prev) => [result.job, ...prev.filter((job) => job.source_id !== id)]);
   }
 
   function retryRepo(fullName: string) {
@@ -457,15 +555,25 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   }
 
   function toggleSource(kind: "github" | "jira", externalId: string) {
+    // With a registry, a source that holds nothing yet has nothing to be selected for: an
+    // ingestion is what it needs. The demo rows keep their simulated progress card.
+    const registered = registry?.find((s) => s.kind === kind && s.external_id === externalId);
+    if (registry && registered) {
+      const job = jobFor(jobs, registered.id);
+      if (job?.status === "running" || job?.status === "queued") return; // the row already says so
+      if (!registered.last_synced_at || registered.last_error || job?.status === "failed") {
+        void ingestSource(registered.id, externalId);
+        return;
+      }
+    }
     const source = pickSources.find((s) => s.kind === kind && s.externalId === externalId);
-    if (source?.status && source.status !== "ready") {
-      setProgressFor(externalId); // ingesting or failed: show what happened, don't select it
+    if (!registry && source?.status && source.status !== "ready") {
+      setProgressFor(externalId); // the demo's ingesting or failed repository
       return;
     }
     const next = toggle(selection, kind, externalId);
     chooseSelection(next);
     // Keep the registry's own selection in step: it is what `run.py --all` ingests.
-    const registered = registry?.find((s) => s.kind === kind && s.external_id === externalId);
     if (registered) {
       const checked = has(next, kind, externalId);
       setRegistry((prev) => prev?.map((s) => (s.id === registered.id ? { ...s, selected: checked } : s)) ?? null);
@@ -660,8 +768,16 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
 
       {toast && (
         <div className="toast" role="status">
-          <span>{toast.kind === "deleted" ? "Chat deleted" : `${toast.repo} is ready`}</span>
-          <button onClick={onToastAction}>{toast.kind === "deleted" ? "Undo" : "Ask about it"}</button>
+          <span>
+            {toast.kind === "deleted"
+              ? "Chat deleted"
+              : toast.kind === "failed"
+                ? toast.text
+                : `${toast.repo} is ready`}
+          </span>
+          <button onClick={onToastAction}>
+            {toast.kind === "deleted" ? "Undo" : toast.kind === "failed" ? "Dismiss" : "Ask about it"}
+          </button>
         </div>
       )}
 

@@ -13,6 +13,8 @@ export interface PickSource {
   subtitle: string;
   /** A repository's ingestion state, when one is running or stopped. */
   status?: "ready" | "ingesting" | "failed";
+  /** A demo repository from api/repos.ts: clicking an unready one opens its simulated card. */
+  demo?: boolean;
   percent?: number;
   stage?: string;
   /** What the row says under the name: counts, last sync, or why ingestion stopped. */
@@ -99,9 +101,9 @@ export default function RepoPicker({ sources, selection, onToggle, onClear, onAd
         aria-pressed={isSelected}
         title={status === "ready" ? source.meta : "Show the ingestion"}
         onClick={() => {
-          if (source.kind === "github" && status !== "ready") {
+          if (source.demo && status !== "ready") {
             setOpen(false);
-            onShowProgress(source.externalId);
+            onShowProgress(source.externalId); // the simulated ingestion card
             return;
           }
           onToggle(source.kind, source.externalId); // several sources at once: do not close
@@ -115,7 +117,7 @@ export default function RepoPicker({ sources, selection, onToggle, onClear, onAd
           <span className="repo-option-meta">
             {source.kind === "jira" ? `${source.subtitle} · Jira` : source.meta}
           </span>
-          {source.status === "ingesting" && (
+          {source.status === "ingesting" && source.percent !== undefined && (
             <span className="progress thin" aria-hidden>
               <span style={{ width: `${source.percent ?? 0}%` }} />
             </span>

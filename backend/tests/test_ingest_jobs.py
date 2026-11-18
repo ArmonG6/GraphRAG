@@ -1,0 +1,240 @@
+"""Ingestion started from the app: the commands, the job states, and the endpoints."""
+
+import subprocess
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import api
+from app.ingest_jobs import FAILED, QUEUED, RUNNING, SUCCEEDED, JobRunner
+
+
+def result(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def wait_for(job, timeout=5.0):
+    """The job runs on its own thread; give it a moment, but fail rather than hang."""
+    deadline = time.monotonic() + timeout
+    while job.status in (QUEUED, RUNNING) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return job
+
+
+# --- The commands --------------------------------------------------------------------
+
+def test_a_repository_ingest_skips_the_llm_unless_asked(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    plain = ingest_jobs.command("github", "acme/shop")
+    enriched = ingest_jobs.command("github", "acme/shop", enrich=True)
+
+    assert plain[0][1:] == ["ingestion/run.py", "--source", "github", "--repo", "acme/shop", "--skip-enrich"]
+    assert "--skip-enrich" not in enriched[0]
+    # No Neo4j configured: nothing to project to, and no graph step to fail on.
+    assert len(plain) == 1
+
+
+def test_a_jira_project_ingest_names_the_site_and_the_project(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+
+    assert ingest_jobs.command("jira", "acme.atlassian.net/SCRUM")[0][1:] == [
+        "ingestion/run.py", "--source", "jira", "--project", "acme.atlassian.net/SCRUM",
+    ]
+
+
+@pytest.mark.parametrize("kind, script", [("github", "sync_github_graph.py"), ("jira", "sync_jira_graph.py")])
+def test_the_graph_is_refreshed_after_a_successful_ingest(monkeypatch, kind, script):
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command(kind, "a/b")
+
+    assert len(steps) == 2
+    assert steps[1][1] == f"ingestion/{script}"
+
+
+def test_an_unknown_kind_is_refused():
+    from app import ingest_jobs
+
+    with pytest.raises(ValueError):
+        ingest_jobs.command("bitbucket", "a/b")
+
+
+# --- The job -------------------------------------------------------------------------
+
+def test_a_job_records_what_the_ingestion_printed():
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((argv, kwargs["cwd"]))
+        return result(stdout="Repository id 7 stored\n184 commits stored\n")
+
+    job = wait_for(JobRunner(run=run).start(1, "github", "acme/shop"))
+
+    assert job.status == SUCCEEDED and job.error is None
+    assert job.finished_at is not None
+    assert any("184 commits stored" in line for line in job.lines)
+    assert seen and seen[0][1].endswith("backend")  # run from backend/, like the scripts expect
+
+
+def test_a_failed_step_stops_the_job_and_keeps_the_reason():
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return result(returncode=1, stderr=(
+            'Traceback (most recent call last):\n  File "ingestion/run.py", line 10, in main\n'
+            "RuntimeError: no GITHUB_TOKEN and the rate limit is gone\n"
+        ))
+
+    job = wait_for(JobRunner(run=run).start(2, "github", "acme/shop"))
+
+    assert job.status == FAILED
+    # The reason, not a traceback frame.
+    assert job.error == "RuntimeError: no GITHUB_TOKEN and the rate limit is gone"
+    assert len(calls) == 1  # the graph step never ran
+
+
+def test_a_two_line_systemexit_message_is_kept_whole():
+    """run.py stops with "Stopped during pull requests: <why>" and "re-run to continue"."""
+    message = (
+        "Stopped during pull requests: GitHub API rate limit reached; it resets at 18:40. "
+        "Set GITHUB_TOKEN to a personal access token for 5000 requests/hour.\n"
+        "Commits and the PRs done so far are saved; re-run to continue.\n"
+    )
+    job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=1, stderr=message)).start(7, "github", "a/b"))
+
+    assert job.error.startswith("Stopped during pull requests: GitHub API rate limit reached")
+    assert job.error.endswith("re-run to continue.")
+
+
+def test_a_step_with_no_message_says_what_exited():
+    job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=3)).start(3, "jira", "s/ABC"))
+
+    assert job.status == FAILED and "exited with 3" in job.error
+
+
+def test_one_source_is_not_ingested_twice_at_once():
+    gate = []
+
+    def run(argv, **kwargs):
+        gate.append(argv)
+        time.sleep(0.2)  # keep the job running while we try again
+        return result()
+
+    runner = JobRunner(run=run)
+    job = runner.start(4, "github", "acme/shop")
+    with pytest.raises(ValueError, match="already being ingested"):
+        runner.start(4, "github", "acme/shop")
+    wait_for(job)
+
+
+def test_only_so_many_ingestions_run_at_once():
+    def run(argv, **kwargs):
+        time.sleep(0.2)
+        return result()
+
+    runner = JobRunner(run=run)
+    jobs = [runner.start(n, "github", f"acme/repo{n}") for n in range(2)]
+
+    with pytest.raises(ValueError, match="already running"):
+        runner.start(9, "github", "acme/third")
+
+    for job in jobs:
+        wait_for(job)
+
+
+# --- The endpoints -------------------------------------------------------------------
+
+class FakeCursor:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeConn:
+    def cursor(self):
+        return FakeCursor()
+
+    def close(self):
+        pass
+
+
+class FakeRegistry:
+    """The parts of ingestion.sources the endpoints use."""
+
+    GITHUB, JIRA = "github", "jira"
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def list_sources(self, cur, kind=None, selected=None):
+        return list(self.rows)
+
+    def jira_id(self, site, project):
+        return f"{site}/{project}"
+
+    def github_id(self, name):
+        return name
+
+    def site_host(self, site):
+        return site
+
+
+@pytest.fixture
+def source_row():
+    return {"id": 5, "kind": "github", "external_id": "acme/shop", "label": "acme/shop",
+            "site": None, "project_key": None, "selected": True, "last_synced_at": None,
+            "last_error": None}
+
+
+@pytest.fixture
+def stub(monkeypatch, source_row):
+    """A registry with one source, and a runner that starts no process."""
+    monkeypatch.setattr(api, "_registry", lambda: (FakeConn(), FakeRegistry([source_row])))
+    monkeypatch.setattr(api, "ingestions", JobRunner(run=lambda argv, **kw: result(stdout="done")))
+    return TestClient(api.app)
+
+
+def test_starting_an_ingest_returns_the_job(stub):
+    response = stub.post("/sources/5/ingest")
+
+    assert response.status_code == 202
+    body = response.json()
+    assert (body["source_id"], body["kind"], body["target"]) == (5, "github", "acme/shop")
+    assert body["status"] in ("queued", "running", "succeeded")
+
+
+def test_an_unknown_source_cannot_be_ingested(stub):
+    assert stub.post("/sources/99/ingest").status_code == 404
+
+
+def test_enrich_is_opt_in(stub, monkeypatch):
+    asked = {}
+    original = api.ingestions.start
+
+    def start(source_id, kind, target, *, enrich=False):
+        asked["enrich"] = enrich
+        return original(source_id, kind, target, enrich=enrich)
+
+    monkeypatch.setattr(api.ingestions, "start", start)
+
+    stub.post("/sources/5/ingest")
+    assert asked["enrich"] is False
+    stub.post("/sources/5/ingest?enrich=true")
+    assert asked["enrich"] is True
+
+
+def test_the_jobs_endpoint_lists_what_is_running(stub):
+    stub.post("/sources/5/ingest")
+    body = stub.get("/ingest").json()
+
+    assert body["available"] is True
+    assert [job["target"] for job in body["jobs"]] == ["acme/shop"]

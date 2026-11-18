@@ -137,7 +137,8 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
 - Working, multi-source: Jira ingestion into the `jira` schema from several Jira sites at once,
   several repositories in one database, the `public.sources` registry the app reads and writes
   (`GET/POST /sources`), a header picker that sends the selected sources with each question, and
-  answers that cite Jira issues next to the commits and pull requests (a person's own issues too).
+  answers that cite Jira issues next to the commits and pull requests (a person's own issues too),
+  and ingestion started from the app (`POST /sources/{id}/ingest`, a background job per source).
 - Planned: pull request summaries and search, documentation ingestion, and semantic search over
   issues (they are searched by words today, as they carry no embeddings).
 

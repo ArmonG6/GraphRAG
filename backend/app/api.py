@@ -28,6 +28,7 @@ from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
 from app.llm.llm_provider import get_chat_model
 from app.llm.progress import stream_question
+from app.ingest_jobs import JobRunner
 from app.llm.prompts.followup_rewriter import Turn
 
 log = logging.getLogger(__name__)
@@ -152,8 +153,29 @@ class SourceUpdate(BaseModel):
     selected: bool
 
 
+class IngestJob(BaseModel):
+    """One ingestion run started from the app (app/ingest_jobs.py)."""
+
+    source_id: int
+    kind: str
+    target: str
+    status: str = Field(description="queued, running, succeeded or failed.")
+    started_at: str
+    finished_at: str | None = None
+    error: str | None = None
+    log: list[str] = Field(default_factory=list, description="The last lines the ingestion printed.")
+
+
+class JobsResponse(BaseModel):
+    available: bool = Field(description="False when the registry cannot be read.")
+    jobs: list[IngestJob] = Field(default_factory=list)
+
+
 UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
                "python setup_db.py --source both in backend/ingestion.")
+
+# One runner per API process. Jobs live in memory: see app/ingest_jobs.py.
+ingestions = JobRunner()
 
 
 def _registry():
@@ -301,3 +323,40 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     return StreamingResponse(_progress_lines(request.question, history, to_scope(request.selection)),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/sources/{source_id}/ingest", response_model=IngestJob, status_code=202)
+def start_ingest(source_id: int, enrich: bool = False) -> IngestJob:
+    """
+    Start filling the database for one source, in the background.
+
+    `enrich=false` (the default) ingests the raw data without calling the LLM; pass
+    `?enrich=true` to also summarize every commit, which costs money and takes much longer.
+    The graph is refreshed afterwards when Neo4j is configured.
+    """
+    conn, sources = _registry()
+    try:
+        with conn.cursor() as cur:
+            rows = [row for row in sources.list_sources(cur) if row["id"] == source_id]
+    finally:
+        conn.close()
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"No source with id {source_id}.")
+
+    source = rows[0]
+    try:
+        job = ingestions.start(source["id"], source["kind"], source["external_id"], enrich=enrich)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    log.info("Ingestion of %s started (job on id %s)", source["external_id"], source["id"])
+    return IngestJob(**job.as_dict())
+
+
+@app.get("/ingest", response_model=JobsResponse)
+def list_ingests() -> JobsResponse:
+    """Everything this API process is ingesting, newest first. Empty after a restart."""
+    try:
+        _registry()[0].close()
+    except HTTPException:
+        return JobsResponse(available=False)
+    return JobsResponse(available=True, jobs=[IngestJob(**job.as_dict()) for job in ingestions.all()])
