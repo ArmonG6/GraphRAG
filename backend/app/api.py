@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from app.llm.chain import PipelineState, answer_question, evidence_for
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
-from app.llm.llm_provider import get_chat_model
+from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.progress import stream_question
 from app.ingest_jobs import JobRunner
 from app.llm.prompts.followup_rewriter import Turn
@@ -117,7 +117,12 @@ app.add_middleware(
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    try:
+        chat_model()
+        model = "configured"
+    except HTTPException:
+        model = "none"
+    return {"status": "ok", "model": model}
 
 
 # --- Sources: the repositories and Jira projects the app knows about --------------------
@@ -261,6 +266,22 @@ def update_source(source_id: int, request: SourceUpdate) -> Source:
 
 FAILED_DETAIL = "The answer could not be generated. Check the backend logs."
 
+# Without a key the pipeline runs on the scripted fake model, which has nothing to say:
+# answering anyway would look like the app had read the data and found nothing true.
+NO_MODEL = (
+    "No language model is configured, so questions cannot be answered yet. Set "
+    "LLM_PROVIDER=openrouter and LLM_API_KEY (an OpenRouter key) in backend/.env, then "
+    "restart the API. Ingested data and the graph are read either way."
+)
+
+
+def chat_model():
+    """The model for a request, or a 503 saying that no model is configured."""
+    llm = get_chat_model()
+    if isinstance(llm, FakeChatModel) and not llm.responses:
+        raise HTTPException(status_code=503, detail=NO_MODEL)
+    return llm
+
 
 def to_response(state: PipelineState) -> ChatResponse:
     """The pipeline's final state, in the shape the frontend reads (frontend/src/api/types.ts)."""
@@ -281,8 +302,10 @@ def to_response(state: PipelineState) -> ChatResponse:
 def chat(request: ChatRequest) -> ChatResponse:
     try:
         history = [Turn(turn.role, turn.content) for turn in request.history]
-        state = answer_question(request.question, get_chat_model(), history=history,
+        state = answer_question(request.question, chat_model(), history=history,
                                 scope=to_scope(request.selection))
+    except HTTPException:
+        raise  # no model configured: 503, not "the answer could not be generated"
     except Exception:
         log.exception("Pipeline failed for question %r", request.question)
         raise HTTPException(status_code=502, detail=FAILED_DETAIL)
@@ -302,7 +325,7 @@ def to_scope(selection: Selection | None):
 def _progress_lines(question: str, history: list[Turn], scope=None) -> Iterator[str]:
     """NDJSON lines: step events as the pipeline runs, then the answer (or an error)."""
     try:
-        for event in stream_question(question, get_chat_model(), history=history, scope=scope):
+        for event in stream_question(question, chat_model(), history=history, scope=scope):
             if event["type"] == "done":
                 event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
             yield json.dumps(event) + "\n"
@@ -320,6 +343,7 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     {"type": "error", "message": ...}. See app/llm/progress.py.
     """
     history = [Turn(turn.role, turn.content) for turn in request.history]
+    chat_model()  # 503 before any of the stream is sent
     return StreamingResponse(_progress_lines(request.question, history, to_scope(request.selection)),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

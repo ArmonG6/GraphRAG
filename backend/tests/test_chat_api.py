@@ -45,7 +45,7 @@ def test_pipeline_crash_is_a_502_without_internals(monkeypatch):
         raise RuntimeError("neo4j password is hunter2")
 
     monkeypatch.setattr(api, "answer_question", crash)
-    _use_llm(monkeypatch)
+    _use_llm(monkeypatch, "{}")  # a configured model: the crash is the point of the test
     res = client.post("/chat", json={"question": "Who knows caching?"})
     assert res.status_code == 502
     assert "hunter2" not in res.text
@@ -54,3 +54,27 @@ def test_pipeline_crash_is_a_502_without_internals(monkeypatch):
 def test_cors_allows_the_vite_dev_server():
     res = client.options("/chat", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST"})
     assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_a_question_without_a_model_says_so_instead_of_answering(monkeypatch):
+    """The fake model with nothing scripted is "no key configured", not an empty answer."""
+    monkeypatch.setattr(api, "get_chat_model", lambda: FakeChatModel())
+    res = client.post("/chat", json={"question": "Who knows the cache?"})
+
+    assert res.status_code == 503
+    assert "LLM_API_KEY" in res.json()["detail"]
+
+
+def test_the_stream_refuses_before_it_starts_without_a_model(monkeypatch):
+    monkeypatch.setattr(api, "get_chat_model", lambda: FakeChatModel())
+    res = client.post("/chat/stream", json={"question": "Who knows the cache?"})
+
+    assert res.status_code == 503
+
+
+def test_health_says_whether_a_model_is_configured(monkeypatch):
+    monkeypatch.setattr(api, "get_chat_model", lambda: FakeChatModel())
+    assert client.get("/health").json()["model"] == "none"
+
+    monkeypatch.setattr(api, "get_chat_model", lambda: FakeChatModel(responses=["{}"]))
+    assert client.get("/health").json()["model"] == "configured"
