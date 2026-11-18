@@ -9,7 +9,7 @@ from app.llm.embedding_provider import FakeEmbedder
 from retrieval import neo4j_search, neo4j_traversal, traversal, vector_search
 from retrieval.backend import retrieval_backend
 from retrieval.components import component_keys
-from retrieval.neo4j_search import EmbeddingModelMismatch, search_commits, to_commit_hit
+from retrieval.neo4j_search import EmbeddingModelMismatch, search_commits, search_prs, to_commit_hit, to_pr_hit
 from retrieval.people import contributor_for
 
 REPO = "presmihaylov/todocheck"
@@ -185,6 +185,105 @@ def test_empty_topic_never_queries():
     assert hits == [] and driver.calls == []
 
 
+# --- Pull request search ------------------------------------------------------------------
+
+OPENED = datetime(2022, 2, 9, 9, 0, tzinfo=timezone.utc)
+
+
+def a_review(state, when, **overrides):
+    review = {"user_id": 1, "login": "mehdy", "user_name": None, "user_type": "User", "state": state,
+              "submitted_at": Neo4jDateTime.from_native(when)}
+    return review | overrides
+
+
+def a_pr_row(**overrides):
+    row = {
+        "repo": REPO, "number": 174, "title": "implement apitoken authentication method for JIRA issue tracker",
+        "summary": "Adds API token authentication for the JIRA issue tracker.",
+        "created_at": Neo4jDateTime.from_native(OPENED), "merged_at": Neo4jDateTime.from_native(WHEN),
+        "embedding_model": "fake", "user_id": 7642330, "login": "presmihaylov", "user_name": "Pres Mihaylov",
+        "user_type": "User",
+        "reviews": [a_review("COMMENTED", OPENED), a_review("APPROVED", WHEN)],
+        "shas": ["b2701e29396f0bd38dc48cd5b5009d42d9597617"],
+        "paths": ["issuetracker/internal/jira/jira.go", "README.md"],
+        "score": 0.743,
+    }
+    return row | overrides
+
+
+def search_pull_requests(rows, **kwargs):
+    driver = FakeDriver(rows)
+    hits = search_prs(kwargs.pop("topic", "Jira authentication"), driver=driver,
+                      embedder=FakeEmbedder(dimensions=4), **kwargs)
+    return hits, driver
+
+
+def test_row_becomes_pull_request_hit():
+    hit = to_pr_hit(a_pr_row())
+    assert (hit.pr_key, hit.number, hit.similarity) == (f"{REPO}#174", 174, 0.743)
+    assert (hit.created_at, hit.merged_at) == (OPENED, WHEN)
+    assert hit.summary.startswith("Adds API token") and hit.author.contributor_id == "github:7642330"
+    assert [(r.github_login, r.state, r.submitted_at) for r in hit.reviewers] == \
+        [("mehdy", "COMMENTED", OPENED), ("mehdy", "APPROVED", WHEN)]
+    assert hit.commit_shas == ["b2701e29396f0bd38dc48cd5b5009d42d9597617"]
+    assert hit.component_keys == [f"{REPO}:(root)", f"{REPO}:issuetracker"]
+
+
+def test_a_pull_request_that_was_not_merged_has_no_commits_or_components():
+    hit = to_pr_hit(a_pr_row(merged_at=None, shas=[], paths=[], reviews=[]))
+    assert hit.merged_at is None and hit.commit_shas == [] and hit.component_keys == [] and hit.reviewers == []
+
+
+def test_reviews_without_an_account_or_with_an_unknown_state_are_dropped():
+    reviews = [a_review("APPROVED", WHEN, user_id=None), a_review("PENDING", WHEN), a_review("DISMISSED", WHEN)]
+    assert [r.state for r in to_pr_hit(a_pr_row(reviews=reviews)).reviewers] == ["DISMISSED"]
+
+
+def test_incomplete_pull_request_row_is_dropped():
+    assert to_pr_hit(a_pr_row(number=None)) is None
+    assert to_pr_hit(a_pr_row(created_at=None)) is None
+
+
+def test_pull_request_search_uses_its_index_and_leaves_out_the_authors_own_replies_and_bots():
+    hits, driver = search_pull_requests([a_pr_row()])
+    [(query, params)] = driver.calls
+    assert query.startswith("CYPHER 25")
+    assert "SEARCH p IN (VECTOR INDEX pull_request_embedding FOR $vector LIMIT $k) SCORE AS score" in query
+    assert "(a IS NULL OR v <> a)" in query                              # the author's own replies
+    assert "coalesce(v.type, 'User') <> 'Bot'" in query and "ENDS WITH '[bot]'" in query
+    assert "type(link) IN ['MERGED_AS', 'INCLUDES']" in query and "count { (c)-[:PARENT]->() } <= 1" in query
+    assert params["k"] == 40 and driver.access_modes == [READ_ACCESS]
+    assert [h.number for h in hits] == [174]
+
+
+def test_pull_request_search_inside_a_time_limit_uses_the_topics_bar_and_the_opening_date():
+    _, driver = search_pull_requests([a_pr_row()], since=date(2022, 1, 1), until=date(2023, 1, 1))
+    [(query, params)] = driver.calls
+    assert "VECTOR INDEX" not in query and "vector.similarity.cosine(p.embedding, $vector)" in query
+    assert "(best + typical) / 2 AS bar" in query and "p.created_at >= $since" in query
+    assert (params["since"], params["until"]) == (datetime(2022, 1, 1, tzinfo=timezone.utc),
+                                                  datetime(2023, 1, 1, tzinfo=timezone.utc))
+
+
+def test_pull_request_component_filter_drops_other_folders_and_unmerged_ones():
+    rows = [a_pr_row(number=1, paths=["config/x.go"]), a_pr_row(number=2),
+            a_pr_row(number=3, merged_at=None, shas=[], paths=[])]
+    hits, _ = search_pull_requests(rows, component="issuetracker")
+    assert [h.number for h in hits] == [2]
+    hits, _ = search_pull_requests(rows)
+    assert [h.number for h in hits] == [1, 2, 3]               # without a component, unmerged ones stay
+
+
+def test_pull_request_model_mismatch_is_an_error():
+    with pytest.raises(EmbeddingModelMismatch, match="Pull requests were embedded with"):
+        search_pull_requests([a_pr_row(embedding_model="openai/text-embedding-3-small")])
+
+
+def test_pull_request_search_with_an_empty_topic_never_queries():
+    hits, driver = search_pull_requests([a_pr_row()], topic=" ")
+    assert hits == [] and driver.calls == []
+
+
 # --- The switch between fake and real data ----------------------------------------------
 
 def test_default_backend_is_the_fake_repo(monkeypatch):
@@ -200,6 +299,10 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
                         lambda topic, repo=None, component=None, limit=10, since=None, until=None,
                         repos=None:
                         calls.append((topic, repo, component, limit, since, until)) or [])
+    pr_calls = []
+    monkeypatch.setattr(neo4j_search, "search_prs",
+                        lambda topic, repo=None, component=None, limit=10, since=None, until=None:
+                        pr_calls.append((topic, repo, component, limit, since, until)) or [])
     monkeypatch.setattr(neo4j_traversal, "resolve_component_key",
                         lambda component, repo=None, repos=None:
                         f"{REPO}:cache" if component == "the cache module" else None)
@@ -215,7 +318,9 @@ def test_neo4j_backend_routes_search_and_lookups_to_the_graph(monkeypatch):
     assert vector_search.search_commits_by_topic("caching", since=date(2026, 5, 1), until=date(2026, 6, 1)) == []
     assert calls == [("caching", None, f"{REPO}:cache", 3, None, None), ("caching", None, "nothing like it", 10, None, None),
                      ("caching", None, None, 10, date(2026, 5, 1), date(2026, 6, 1))]  # the time limit reaches Neo4j
-    assert vector_search.search_prs_by_topic("caching") == []  # pull requests aren't in the graph yet
+    # pull request search gets the same component matching and time limit
+    assert vector_search.search_prs_by_topic("caching", component="the cache module", until=date(2026, 6, 1)) == []
+    assert pr_calls == [("caching", None, f"{REPO}:cache", 10, None, date(2026, 6, 1))]
     assert traversal.get_experts_for_component("cache") == ["expert", "cache", 5]
     assert traversal.get_component_contributors("cache") == ["contributor", "cache", None, None]
     assert traversal.get_contributor_activity("ada") == ["profile", "ada", None, None]
@@ -259,3 +364,34 @@ def test_live_search_inside_a_time_limit(local_env, monkeypatch):
                           driver=driver, embedder=embedder)
     assert hits and all(h.committed_at.year == 2022 for h in hits)
     assert any("jira" in (h.summary or h.message).lower() for h in hits)
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1" or os.environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="needs Neo4j with todocheck data and OpenRouter; set RUN_NEO4J_TESTS=1 and RUN_LIVE_TESTS=1")
+def test_live_pull_request_search(local_env, monkeypatch):
+    from app.llm.embedding_provider import get_embedder
+    from retrieval.backend import get_graph_driver
+
+    hits = search_prs("Jira authentication", limit=3, driver=get_graph_driver(), embedder=get_embedder("openrouter"))
+    assert {h.number for h in hits} == {174, 176, 198}
+    assert all(h.repo == REPO and 0 < h.similarity <= 1 and h.summary for h in hits)
+    jira = next(h for h in hits if h.number == 174)
+    assert jira.author.github_login == "presmihaylov"
+    # Pres's own replies on #174 are recorded as reviews; only mehdy reviewed it
+    assert {r.github_login for r in jira.reviewers} == {"mehdy"}
+    assert f"{REPO}:issuetracker" in jira.component_keys and jira.commit_shas
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NEO4J_TESTS") != "1" or os.environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="needs Neo4j with todocheck data and OpenRouter; set RUN_NEO4J_TESTS=1 and RUN_LIVE_TESTS=1")
+def test_live_pull_request_search_inside_a_time_limit(local_env, monkeypatch):
+    from app.llm.embedding_provider import get_embedder
+    from retrieval.backend import get_graph_driver
+
+    driver, embedder = get_graph_driver(), get_embedder("openrouter")
+    recent = search_prs("Jira authentication", since=date(2026, 1, 1), driver=driver, embedder=embedder)
+    assert all(h.created_at.year >= 2026 for h in recent) and not {174, 176, 198} & {h.number for h in recent}
+    hits = search_prs("Jira authentication", since=date(2022, 1, 1), until=date(2023, 1, 1),
+                      driver=driver, embedder=embedder)
+    assert hits and all(h.created_at.year == 2022 for h in hits)
+    assert {174, 198} <= {h.number for h in hits}

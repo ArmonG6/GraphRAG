@@ -72,6 +72,9 @@ TOPICAL_EXPERT_COMPONENTS = 2
 # A topic search inside a time limit that finds nothing: show this many of the latest matches
 # from outside it, so the answer can say when the topic was last worked on.
 EARLIER_HITS = 3
+# Pull requests a topic search returns. Each takes as much of the answer's input as a commit,
+# and comes before the commits, so 10 left room for only 2 to 4 of the 10 commits.
+TOPICAL_PRS = 5
 
 # Search hits listed in the step log; the rest are counted.
 HITS_LOGGED = 5
@@ -232,7 +235,7 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         "search_commits_by_topic", vector_search.search_commits_by_topic, **filters, **dates,
         reason=search_reason or f'Find the commits{during} whose summaries are closest in meaning to "{topic}".')
     pr_hits = calls.run(
-        "search_prs_by_topic", vector_search.search_prs_by_topic, **filters, **dates,
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **filters, **dates, limit=TOPICAL_PRS,
         reason=f'Find pull requests{during} about "{topic}", which also show who reviewed the work.')
     issue_hits: list[IssueHit] = []
     if scope is None or scope.jira_projects:
@@ -674,6 +677,9 @@ def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> Assembled
     for hit in hits:
         first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
         out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
+    for pr in retrieved.get("pr_hits", []):
+        reviewers = ", ".join(dict.fromkeys(r.display_name for r in pr.reviewers)) or "no reviews"
+        out(f"  {pr.similarity:.3f}  #{pr.number}  {pr.title[:62]}  ({pr.author.display_name}; reviewed by {reviewers})")
     for issue in issues:
         out(f"  {issue.score:.3f}  {issue.key}  {issue.summary[:70]}  ({issue.status or 'no status'})")
     for row in retrieved.get("experts", []):

@@ -209,6 +209,12 @@ CREATE INDEX idx_commit_files_file ON commit_files (file_id);
 -- The two kinds have separate GitHub id ranges, so the key is (kind, github_id).
 --
 -- llm_data is reserved for an LLM summary of the PR, like commits.llm_data.
+--
+-- embedding and embedding_model work as on commits: a vector made from the
+-- summary in llm_data for semantic search, and the model that made it.
+-- Rows with a summary and embedding IS NULL are still waiting.
+-- Existing databases: run migrations/002_add_pull_request_embeddings.sql
+-- instead of this file, so no data is dropped.
 -- ---------------------------------------------------------------------
 CREATE TABLE pull_requests (
     id                BIGINT PRIMARY KEY,
@@ -225,6 +231,8 @@ CREATE TABLE pull_requests (
     merge_commit_sha  VARCHAR(64),
     html_url          TEXT,
     llm_data          TEXT,
+    embedding         DOUBLE PRECISION[],                -- vector for semantic search
+    embedding_model   TEXT,                              -- e.g. openai/text-embedding-3-small
     UNIQUE (repository_id, number)
 );
 

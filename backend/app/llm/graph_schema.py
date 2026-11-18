@@ -52,8 +52,11 @@ NODES: tuple[NodeType, ...] = (
     ),
     NodeType(
         "PullRequest",
-        ("number", "title", "body", "state", "draft", "created_at", "merged_at", "closed_at"),
-        "state is open or closed; merged_at is null unless it was merged.",
+        ("number", "title", "body", "state", "draft", "created_at", "merged_at", "closed_at",
+         "llm_summary", "llm_category", "llm_priority", "llm_skills", "llm_task"),
+        "state is open or closed; merged_at is null unless it was merged. "
+        "The llm_ properties are as on Commit; for a pull request that was not merged, "
+        "llm_summary says what it proposed.",
     ),
     NodeType("File", ("path",), 'path is relative to the repository root, with "/" between folders.'),
     NodeType(
