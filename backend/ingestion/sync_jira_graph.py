@@ -97,11 +97,15 @@ NODE_STEPS = {
     ),
     "jira_boards": (
         "JiraBoard",
-        "SELECT uid AS id, site, name, type FROM jira.boards",
+        # jira_id as well as the name: a board is called whatever someone typed ("SCRUM board"),
+        # so the name alone is not something a query can rely on.
+        "SELECT uid AS id, site, jira_id, name, type FROM jira.boards",
     ),
     "jira_sprints": (
         "JiraSprint",
-        "SELECT uid AS id, site, name, state, goal, start_date, end_date, complete_date "
+        # The sprint's number is only in its name ("SCRUM Sprint 2"); jira_id at least identifies
+        # it exactly for anyone who has the id.
+        "SELECT uid AS id, site, jira_id, name, state, goal, start_date, end_date, complete_date "
         "FROM jira.sprints",
     ),
 }

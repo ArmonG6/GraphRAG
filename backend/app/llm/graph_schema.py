@@ -85,14 +85,14 @@ NODES: tuple[NodeType, ...] = (
     ),
     NodeType(
         "JiraBoard",
-        ("name", "type", "site"),
+        ("jira_id", "name", "type", "site"),
         "An Agile board. type is scrum, kanban or simple. Its name is whatever someone typed "
         "when they made it (\"SCRUM board\" on one site), so never match a board by name to reach "
         "a project: follow FOR instead.",
     ),
     NodeType(
         "JiraSprint",
-        ("name", "state", "goal", "start_date", "end_date", "complete_date", "site"),
+        ("jira_id", "name", "state", "goal", "start_date", "end_date", "complete_date", "site"),
         "state is future, active or closed. name is the site's own wording, e.g. \"SCRUM Sprint 2\", "
         "so match with CONTAINS 'sprint 2' rather than equality.",
     ),
