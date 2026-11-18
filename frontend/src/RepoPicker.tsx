@@ -119,7 +119,9 @@ export default function RepoPicker({
             {source.kind === "github" ? <RepoName fullName={source.externalId} /> : <span className="repo-name">{source.title}</span>}
           </span>
           <span className="repo-option-meta">
-            {source.kind === "jira" ? `${source.subtitle} · Jira` : source.meta}
+            {source.kind === "jira"
+              ? [source.subtitle, "Jira", source.meta].filter(Boolean).join(" · ")
+              : source.meta}
           </span>
           {source.status === "ingesting" && source.percent !== undefined && (
             <span className="progress thin" aria-hidden>
