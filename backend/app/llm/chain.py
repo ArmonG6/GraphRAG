@@ -42,11 +42,13 @@ from app.llm.prompts.followup_rewriter import Turn, rewrite_followup
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from app.llm.time_window import TimeWindow, parse_time_range
-from retrieval import traversal, vector_search
+from retrieval import issues, traversal, vector_search
 from retrieval.components import changes_with_everything
 from retrieval.cypher_runner import run_cypher
 from retrieval.period import within
-from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit, QueryResult
+from retrieval.models import (
+    CommitHit, ContributorProfile, ContributorRow, ExpertRow, IssueHit, PullRequestHit, QueryResult,
+)
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +92,7 @@ class PipelineState(TypedDict, total=False):
     contributors: list[ContributorRow]      # set by retrieval
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
+    issue_hits: list[IssueHit]              # set by retrieval (topical questions, when Jira is in scope)
     earlier_commit_hits: list[CommitHit]    # set by retrieval: latest matches from outside a time limit that had none
     period: str                             # set by retrieval: the dates a time limit kept to, "2026-05-12 to today"
     cypher: QueryResult                     # set by retrieval (questions that need their own query)
@@ -223,6 +226,13 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     pr_hits = calls.run(
         "search_prs_by_topic", vector_search.search_prs_by_topic, **filters, **dates,
         reason=f'Find pull requests{during} about "{topic}", which also show who reviewed the work.')
+    issue_hits: list[IssueHit] = []
+    if scope is None or scope.jira_projects:
+        # A selection without Jira projects means "answer from these repositories only".
+        issue_hits = calls.run(
+            "search_issues_by_topic", issues.search_issues_by_topic, topic=topic,
+            projects=list(scope.jira_projects) if scope and scope.jira_projects else None, **dates,
+            reason=f'Find Jira issues{during} about "{topic}", which say what was wanted and what happened.')
     earlier: list[CommitHit] = []
     if window:
         notes.append(f'Time limit "{window.phrase}": the commit and pull request searches only covered '
@@ -246,6 +256,7 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     update: PipelineState = {
         "commit_hits": commit_hits,
         "pr_hits": pr_hits,
+        "issue_hits": issue_hits,
         "experts": experts,
         "notes": notes,
         "tool_calls": calls.calls,
@@ -355,8 +366,9 @@ def _log_found(update: PipelineState, seconds: float) -> None:
     """What a retrieval route returned, with the top search hits."""
     found = [_plural(len(update[key]), word)
              for key, word in (("commit_hits", "commit"), ("pr_hits", "pull request"),
+                               ("issue_hits", "Jira issue"),
                                ("experts", "expert"), ("contributors", "contributor"))
-             if key in update]
+             if key in update and (update[key] or key != "issue_hits")]
     if "profile" in update:
         found.append("a profile" if update["profile"] else "no profile")
     if update.get("earlier_commit_hits"):
@@ -466,6 +478,7 @@ def build_pipeline(llm: BaseChatModel, scope=None):
             notes=state.get("notes", []),
             period=state.get("period"),
             earlier_commit_hits=state.get("earlier_commit_hits", []),
+            issue_hits=state.get("issue_hits", []),
         )
         omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
         log.info("3. Context for the LLM: %s characters, %s, graph of %s and %s%s",
@@ -634,21 +647,26 @@ def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> Assembled
     plan = QueryPlan(type="topical", topic_text=topic)
     retrieved = retrieve_topical(plan)
     hits = retrieved.get("commit_hits", [])
+    issues = retrieved.get("issue_hits", [])
     context = assemble_context(
         topic=topic,
         profile=retrieved.get("profile"),
         experts=retrieved.get("experts", []),
         pr_hits=retrieved.get("pr_hits", []),
         commit_hits=hits,
+        issue_hits=issues,
         notes=retrieved.get("notes", []),
     )
     out(f'=== Topic search on the real graph: "{topic}"')
-    out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')} and "
-        f"{_plural(len(retrieved.get('experts', [])), 'expert')} (pull requests aren't in the graph yet; experts come "
-        f"from python -m ingestion.expertise).")
+    out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')}"
+        + (f", {_plural(len(issues), 'Jira issue')}" if issues else "")
+        + f" and {_plural(len(retrieved.get('experts', [])), 'expert')} "
+        f"(experts come from python -m ingestion.expertise; Jira issues from ingestion/sync_jira_graph.py).")
     for hit in hits:
         first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
         out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
+    for issue in issues:
+        out(f"  {issue.score:.3f}  {issue.key}  {issue.summary[:70]}  ({issue.status or 'no status'})")
     for row in retrieved.get("experts", []):
         out(f"  expert in {row.component_key.split(':', 1)[-1]}: {row.contributor.display_name} "
             f"({row.score:.0%}, {row.commit_count} commits, {row.review_count} reviews)")

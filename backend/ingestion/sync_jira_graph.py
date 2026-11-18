@@ -194,6 +194,12 @@ INDEXES = [
     ("JiraUser", "email_address"),
 ]
 
+# The full-text index retrieval/neo4j_issues.py searches issues with. The name is repeated in
+# retrieval/neo4j_issues.py (ISSUE_INDEX), because it runs from backend/ and this from
+# backend/ingestion/; tests/test_jira_issues.py checks the two agree.
+ISSUE_INDEX = "jira_issue_text"
+ISSUE_INDEX_PROPERTIES = ("summary", "description")
+
 # Used only for --dry-run estimates: (description, count SQL)
 COUNTS = {
     "nodes": (
@@ -229,6 +235,12 @@ def ensure_schema(session):
         session.run(
             f"CREATE INDEX IF NOT EXISTS FOR (n:{base.q(label)}) ON (n.{base.q(prop)})"
         )
+    # One index over the issues' words, which is how a topic question finds one.
+    properties = ", ".join(f"n.{base.q(prop)}" for prop in ISSUE_INDEX_PROPERTIES)
+    session.run(
+        f"CREATE FULLTEXT INDEX {base.q(ISSUE_INDEX)} IF NOT EXISTS "
+        f"FOR (n:{base.q('JiraIssue')}) ON EACH [{properties}]"
+    )
 
 
 def sync_all(conn, session, steps, batch=1000):

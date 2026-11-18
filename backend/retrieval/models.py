@@ -121,6 +121,49 @@ class PullRequestHit(PullRequestRef):
     similarity: float = Field(ge=0.0, le=1.0, description="Vector-index similarity of the PR summary to the topic; 1 = identical.")
 
 
+# --- Jira issues -------------------------------------------------------------------
+
+class JiraPerson(BaseModel):
+    """A Jira account, and the GitHub account it was matched to by email, when there is one."""
+
+    account_id: str = Field(description="Jira's accountId. Citation ID for this person.")
+    name: str = Field(description="Display name in Jira.")
+    github_login: str | None = Field(
+        default=None,
+        description="The GitHub account whose commit email matches this Jira account's email, if any.",
+    )
+
+
+class IssueRef(BaseModel):
+    """One Jira issue and where it sits: its project, its people, and how it matched."""
+
+    issue_key: str = Field(
+        description='"<site>/<KEY>", e.g. "acme.atlassian.net/SCRUM-52". Citation ID for this issue: '
+                    "a bare key such as SCRUM-52 is not unique when several Jira sites are ingested."
+    )
+    key: str = Field(description='The key as people say it, e.g. "SCRUM-52".')
+    site: str = Field(description='The Jira site host, e.g. "acme.atlassian.net".')
+    project_key: str = Field(description='The project, e.g. "SCRUM".')
+    summary: str
+    description: str | None = Field(default=None, description="Plain text, flattened from Atlassian Document Format.")
+    status: str | None = Field(default=None, description='Workflow status as configured, e.g. "In Progress".')
+    issue_type: str | None = Field(default=None, description='e.g. "Story", "Bug", "Sub-task".')
+    priority: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime | None = None
+    resolved_at: datetime | None = Field(default=None, description="None while the issue is open.")
+    assignee: JiraPerson | None = None
+    reporter: JiraPerson | None = None
+    url: str | None = Field(default=None, description="The browse URL, for the UI to link to.")
+
+
+class IssueHit(IssueRef):
+    """An issue returned by a search, with how well it matched."""
+
+    score: float = Field(ge=0.0, description="Full-text match score from the graph index; higher = better match.")
+
+
 # --- Component / contributor activity --------------------------------------------
 
 class ContributorRow(BaseModel):

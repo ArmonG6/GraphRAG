@@ -1,0 +1,151 @@
+"""Searching the Jira issues in the Neo4j graph.
+
+Issues are found by words, not by meaning: the graph holds a full-text index over each
+issue's summary and description (created by ingestion/sync_jira_graph.py), and this module
+asks it for the issues that match the question's topic. That needs no embeddings, so it
+works as soon as the graph projection has run.
+
+Two things it cannot do, on purpose:
+  - it does not search across Jira sites the selection left out, and
+  - it does not invent issues: no index means no results, which the caller reports as
+    "nothing in Jira matched" rather than an error.
+
+Graph shape it reads (see the header of ingestion/jira_schema.sql):
+  (:JiraIssue)-[:IN]->(:JiraProject)
+  (:JiraIssue)<-[:ASSIGNED_TO]-(:JiraUser)      (:JiraUser)<-[:REPORTED]-(:JiraIssue)
+  (:JiraUser)-[:SAME_PERSON_AS]->(:User)        matched on commit email
+"""
+
+import logging
+import re
+from datetime import date, datetime
+
+from neo4j import READ_ACCESS, Driver
+
+from retrieval.backend import get_graph_driver
+from retrieval.models import IssueHit, JiraPerson
+from retrieval.neo4j_search import to_datetime
+from retrieval.period import start_of
+
+log = logging.getLogger(__name__)
+
+# Created by ingestion/sync_jira_graph.py. Named here so a missing index is recognisable.
+ISSUE_INDEX = "jira_issue_text"
+
+# The issue, its project, and the people on it, with the GitHub account a Jira person was
+# matched to by email (absent when their email is hidden or no commit uses it).
+SEARCH_ISSUES = """
+CALL db.index.fulltext.queryNodes($index, $text) YIELD node AS i, score
+MATCH (i:JiraIssue)-[:IN]->(p:JiraProject)
+WHERE ($projects IS NULL OR (p.site + '/' + p.key) IN $projects)
+  AND ($since IS NULL OR coalesce(i.updated_at, i.created_at) >= $since)
+  AND ($until IS NULL OR coalesce(i.updated_at, i.created_at) < $until)
+OPTIONAL MATCH (i)<-[:ASSIGNED_TO]-(a:JiraUser)
+OPTIONAL MATCH (a)-[:SAME_PERSON_AS]->(au:User)
+WITH i, p, score, a, head(collect(DISTINCT au.login)) AS assignee_login
+OPTIONAL MATCH (i)<-[:REPORTED]-(r:JiraUser)
+OPTIONAL MATCH (r)-[:SAME_PERSON_AS]->(ru:User)
+WITH i, p, score, a, assignee_login, r, head(collect(DISTINCT ru.login)) AS reporter_login
+RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
+       i.description AS description, i.status AS status, i.issue_type AS issue_type,
+       i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
+       i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
+       i.pg_id AS uid, score,
+       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+ORDER BY score DESC, key
+LIMIT $limit
+"""
+
+# Words that describe the question rather than the issue ("what did we do about ...").
+STOPWORDS = {
+    "the", "and", "for", "with", "who", "what", "which", "how", "does", "did", "was", "were",
+    "are", "is", "about", "from", "into", "our", "we", "us", "any", "there", "this", "that",
+    "these", "those", "issue", "issues", "ticket", "tickets", "jira", "worked", "work",
+}
+
+_LUCENE_SPECIAL = re.compile(r'([+\-!(){}\[\]^"~*?:\\/])')
+
+
+def lucene_query(topic: str) -> str:
+    """
+    A Lucene query ORing the topic's words, so "payment retries" matches an issue that says
+    either word. Special characters are escaped: a question is not a query language.
+    """
+    words = [w for w in re.findall(r"[a-z0-9]+", (topic or "").lower()) if len(w) >= 3]
+    kept = [w for w in words if w not in STOPWORDS] or words
+    if not kept:
+        return ""
+    return " OR ".join(_LUCENE_SPECIAL.sub(r"\\\1", word) for word in dict.fromkeys(kept))
+
+
+def _person(account_id, name, login) -> JiraPerson | None:
+    if not account_id:
+        return None
+    return JiraPerson(account_id=account_id, name=name or account_id, github_login=login or None)
+
+
+def to_issue_hit(row: dict) -> IssueHit | None:
+    """One row of SEARCH_ISSUES as an IssueHit, or None if the row cannot be an issue."""
+    created = to_datetime(row.get("created_at"))
+    key, site = row.get("key"), row.get("site")
+    if not key or not site or created is None:
+        log.warning("   skipping a Jira issue row without a key, site or creation time: %s", row.get("key"))
+        return None
+    return IssueHit(
+        issue_key=f"{site}/{key}",
+        key=key,
+        site=site,
+        project_key=row.get("project_key") or key.split("-", 1)[0],
+        summary=row.get("summary") or key,
+        description=row.get("description") or None,
+        status=row.get("status"),
+        issue_type=row.get("issue_type"),
+        priority=row.get("priority"),
+        labels=[label for label in (row.get("labels") or []) if label],
+        created_at=created,
+        updated_at=to_datetime(row.get("updated_at")),
+        resolved_at=to_datetime(row.get("resolved_at")),
+        assignee=_person(row.get("assignee_id"), row.get("assignee_name"), row.get("assignee_login")),
+        reporter=_person(row.get("reporter_id"), row.get("reporter_name"), row.get("reporter_login")),
+        url=row.get("url"),
+        score=float(row.get("score") or 0.0),
+    )
+
+
+def search_issues(
+    topic: str,
+    *,
+    projects: list[str] | None = None,
+    limit: int = 10,
+    since: date | None = None,
+    until: date | None = None,
+    driver: Driver | None = None,
+) -> list[IssueHit]:
+    """Issues whose summary or description matches the topic's words, best first.
+
+    `projects` limits the search to those "<site>/<KEY>" Jira projects (the app's selection).
+    Without the full-text index (no Jira has been projected into the graph yet) there is
+    nothing to find, so the result is empty rather than an error.
+    """
+    query = lucene_query(topic)
+    if not query or limit < 1:
+        return []
+    params = {
+        "index": ISSUE_INDEX, "text": query, "projects": projects or None, "limit": max(1, limit),
+        "since": start_of(since), "until": start_of(until),
+    }
+    driver = driver or get_graph_driver()
+    try:
+        with driver.session(default_access_mode=READ_ACCESS) as session:
+            rows = session.execute_read(lambda tx: [record.data() for record in tx.run(SEARCH_ISSUES, **params)])
+    except Exception as error:  # noqa: BLE001 - see below
+        message = str(error).lower()
+        if "index" in message and any(hint in message for hint in
+                                       ("not found", "no such index", "fulltext", "no procedure")):
+            log.info("   no Jira issue index in the graph yet; run ingestion/sync_jira_graph.py")
+            return []
+        raise
+    hits = [hit for hit in map(to_issue_hit, rows) if hit is not None]
+    log.info("   Neo4j Jira issue search: %d rows, kept %d", len(rows), min(len(hits), limit))
+    return hits[:limit]

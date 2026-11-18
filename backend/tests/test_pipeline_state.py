@@ -7,7 +7,7 @@ from app.llm.llm_output_schemas import QueryPlan
 def test_state_has_a_slot_for_every_step():
     assert set(PipelineState.__annotations__) == {
         "question", "history", "asked", "plan", "profile", "experts", "contributors",
-        "pr_hits", "commit_hits", "earlier_commit_hits", "period", "cypher", "tool_calls", "notes",
+        "pr_hits", "commit_hits", "issue_hits", "earlier_commit_hits", "period", "cypher", "tool_calls", "notes",
         "context", "answer",
     }
 

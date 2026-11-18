@@ -25,18 +25,22 @@ NO_DATA_ANSWER = "I couldn't find anything in the repository data to answer that
 FAILED_ANSWER = "Sorry, I couldn't generate an answer right now. Please try again."
 
 SYSTEM_PROMPT = """\
-You answer questions about one software repository's contributors and code, \
+You answer questions about a software project's contributors, code and issues, \
 using only the context you are given. The context lists facts from a graph of \
-contributors, commits, pull requests, files and components. Every fact carries \
-a tag in square brackets, such as [Contributor1], [Commit2] or [PR1].
+contributors, commits, pull requests, files, components and Jira issues. Every \
+fact carries a tag in square brackets, such as [Contributor1], [Commit2], [PR1] \
+or [Issue1].
 
 Rules:
 - Use only facts from the context. Do not use outside knowledge about the \
 repository or its people.
 - After each claim, cite the tag or tags that support it, copied exactly as \
 written, e.g. [Contributor1]. Only cite tags that appear in the context.
-- Never mention a person, commit, pull request, file or component that is not \
-in the context.
+- Never mention a person, commit, pull request, file, component or issue that is not \
+in the context. A Jira issue may be on a different site from the repository, and nothing \
+links an issue to a commit directly: only claim a link when a person in the context ties them.
+- Jira issues say what was asked for; commits say what was done. When both are in the \
+context, use the issue for the intent and the commits for what actually changed.
 - If the facts don't answer the question, say so plainly, in terms of what was looked up \
 ("No commits about X were found"), not of "the context". Do not guess.
 - If the context notes that a name matched several people, mention that.

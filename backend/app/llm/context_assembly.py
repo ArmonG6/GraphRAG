@@ -26,11 +26,14 @@ from retrieval.models import (
     ContributorRef,
     ContributorRow,
     ExpertRow,
+    IssueHit,
+    IssueRef,
+    JiraPerson,
     PullRequestHit,
     QueryResult,
 )
 
-CitationKind = Literal["contributor", "commit", "pr", "component", "file", "row"]
+CitationKind = Literal["contributor", "commit", "pr", "component", "file", "issue", "row"]
 
 # Tag prefix per kind: [Contributor1], [Commit1], [PR1], [Component1], [File1], [Row1].
 TAG_PREFIX: dict[str, str] = {
@@ -39,9 +42,10 @@ TAG_PREFIX: dict[str, str] = {
     "pr": "PR",
     "component": "Component",
     "file": "File",
+    "issue": "Issue",
     "row": "Row",
 }
-TAG_PATTERN = r"(?:Contributor|Commit|PR|Component|File|Row)\d+"
+TAG_PATTERN = r"(?:Contributor|Commit|PR|Component|File|Issue|Row)\d+"
 
 NodeKind = Literal["topic", "contributor", "commit", "pr", "component", "file"]
 EdgeType = Literal[
@@ -268,6 +272,10 @@ def render_earlier_commits_header(topic: str | None) -> str:
     return f"## Latest commits matching{_topic_suffix(topic)}, from outside the time limit"
 
 
+def render_issues_header(topic: str | None, period: str | None = None) -> str:
+    return f"## Jira issues matching{_topic_suffix(topic)}{_period_suffix(period)}"
+
+
 def render_query_header(result: QueryResult) -> str:
     """The heading, then the query itself: rows mean little without knowing what was asked for."""
     heading = "## Query results" + (" (more rows existed and were cut)" if result.truncated else "")
@@ -369,6 +377,37 @@ def render_commit(c: CommitHit, reg: TagRegistry) -> list[str]:
     return lines
 
 
+ISSUE_DESCRIPTION_CHARS = 300
+
+
+def _issue_person(reg: TagRegistry, person: JiraPerson | None, role: str) -> str:
+    """Who is on the issue, with their GitHub login when we know it, tagged like any person."""
+    if person is None:
+        return f"{role} nobody"
+    tag = reg.tag("contributor", person.account_id, person.name)
+    linked = f", GitHub {person.github_login}" if person.github_login else ""
+    return f"{role} [{tag}] {person.name}{linked}"
+
+
+def render_issue(issue: IssueHit, reg: TagRegistry) -> list[str]:
+    tag = reg.tag("issue", issue.issue_key, issue.key)
+    state = ", ".join(part for part in (issue.issue_type, issue.status, issue.priority) if part)
+    lines = [
+        f"- [{tag}] {issue.key} in {issue.project_key} "
+        f"({issue.site}), {_date(issue.created_at)}"
+        + (f", resolved {_date(issue.resolved_at)}" if issue.resolved_at else "")
+        + (f" (match {issue.score:.2f})")
+    ]
+    lines.append(f"  summary: {clip(llm_safe(issue.summary), SUMMARY_CHARS)}")
+    if issue.description:
+        lines.append(f"  description: {clip(llm_safe(issue.description), ISSUE_DESCRIPTION_CHARS)}")
+    people = [_issue_person(reg, issue.assignee, "assigned to"), _issue_person(reg, issue.reporter, "reported by")]
+    lines.append("  " + "; ".join(people) + (f"; {state}" if state else ""))
+    if issue.labels:
+        lines.append("  labels: " + ", ".join(clip(llm_safe(label), 40) for label in issue.labels[:6]))
+    return lines
+
+
 def render_row(row: dict[str, Any], index: int, reg: TagRegistry) -> list[str]:
     """`index` is the row's 1-based position in the query result; rows have no real ID."""
     body = clip(llm_safe(json.dumps(row, separators=(",", ":"), default=str)), ROW_CHARS)
@@ -407,7 +446,7 @@ def _group_by_component(rows: Iterable[ContributorRow]) -> dict[str, list]:
 
 
 def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cypher,
-              period=None, earlier_commit_hits=()) -> list[_Section]:
+              period=None, earlier_commit_hits=(), issue_hits=()) -> list[_Section]:
     """All sections in priority order: people first, raw query rows last."""
     sections: list[_Section] = []
     if profile:
@@ -422,6 +461,10 @@ def _sections(topic, profile, experts, contributors, pr_hits, commit_hits, cyphe
     if pr_hits:
         sections.append(_Section("pull_requests", "pull request", lambda reg: render_prs_header(topic, period),
                                  list(pr_hits), render_pr))
+    if issue_hits:
+        # Issues come before commits: what was asked for explains why the commits exist.
+        sections.append(_Section("issues", "issue", lambda reg: render_issues_header(topic, period),
+                                 list(issue_hits), render_issue))
     if commit_hits:
         sections.append(_Section("commits", "commit", lambda reg: render_commits_header(topic, period),
                                  list(commit_hits), render_commit))
@@ -460,6 +503,7 @@ def assemble_context(
     notes: Iterable[str] = (),
     period: str | None = None,
     earlier_commit_hits: Iterable[CommitHit] = (),
+    issue_hits: Iterable[IssueHit] = (),
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> AssembledContext:
     """Turn retrieval results into tagged text + citation table, within `max_chars`.
@@ -473,8 +517,8 @@ def assemble_context(
     given when nothing inside it matched, under their own heading.
 
     Sections are filled in priority order (profile, experts, contributors, PRs,
-    commits, query rows), items in the order given (callers pass most relevant
-    first). An item is never cut in half: if it does not fit, it and the rest of
+    Jira issues, commits, query rows), items in the order given (callers pass most
+    relevant first). An item is never cut in half: if it does not fit, it and the rest of
     its section are dropped, its tags are withdrawn, and a "+N more" note is added.
     Space for that note is reserved up front, so the text never exceeds `max_chars`.
     """
@@ -491,7 +535,7 @@ def assemble_context(
         return len(_join(candidate)) + reserve <= data_budget
 
     for section in _sections(topic, profile, list(experts), list(contributors), list(pr_hits), list(commit_hits), cypher,
-                             period, list(earlier_commit_hits)):
+                             period, list(earlier_commit_hits), list(issue_hits)):
         section_mark = reg.checkpoint()
         lines = [section.header(reg)]
         shown = 0

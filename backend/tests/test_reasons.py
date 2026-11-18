@@ -62,9 +62,10 @@ def test_the_step_log_shows_the_classifiers_reason(caplog):
 def test_a_topic_questions_lookups_each_say_why():
     evidence, _, llm = _run("Who knows the caching logic?", TOPIC_PLAN, NOTE)
     assert evidence.route_reason == "Asks who knows a concept, so search for it by meaning."
-    commits, prs, *experts = evidence.tool_calls
+    commits, prs, issues, *experts = evidence.tool_calls
     assert commits.reason == 'Find the commits whose summaries are closest in meaning to "caching logic".'
     assert prs.reason.startswith('Find pull requests about "caching logic"')
+    assert issues.reason.startswith('Find Jira issues about "caching logic"')
     assert experts[0].reason == "The matches touched cache most, so find who knows it best."
     assert all("next most" in e.reason for e in experts[1:])
     assert len(llm.received) == 2  # classify and answer: the reasons cost no extra LLM call
