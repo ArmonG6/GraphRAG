@@ -405,10 +405,16 @@ def test_the_key_lookup_respects_the_selected_jira_projects():
 
 # --- Sprints ------------------------------------------------------------------------
 
-def test_a_sprint_is_recognised_in_the_question():
-    assert neo4j_issues.sprint_name("whats sprint 2 looking like") == "sprint 2"
-    assert neo4j_issues.sprint_name("how is Sprint #11 going") == "sprint 11"
-    assert neo4j_issues.sprint_name("sprint planning notes") is None  # no number, no sprint
+@pytest.mark.parametrize("question, expected", [
+    ("whats sprint 2 looking like", "sprint 2"),
+    ("What is the jira for sprint two looking like", "sprint 2"),  # people say "two"
+    ("how is Sprint #11 going", "sprint 11"),
+    ("sprint-three status", "sprint 3"),
+    ("sprint planning notes", None),  # no number, no sprint
+    ("twenty sprints later", None),   # the number must follow "sprint"
+])
+def test_a_sprint_is_recognised_in_the_question(question, expected):
+    assert neo4j_issues.sprint_name(question) == expected
 
 
 def test_a_sprint_question_returns_the_issues_in_that_sprint():

@@ -99,7 +99,16 @@ ISSUE_KEY = re.compile(r"\b([A-Za-z][A-Za-z0-9_]{1,9})-(\d+)\b")
 
 # "sprint 2", "sprint #2": a sprint is a relationship, never text in the issue, so asking
 # what is in one has to go through IN_SPRINT instead of the word index.
-SPRINT_MENTION = re.compile(r"\bsprint\s*#?\s*(\d+)\b", re.IGNORECASE)
+# "sprint two" is how people say "sprint 2", so number words count as numbers.
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+SPRINT_MENTION = re.compile(
+    r"\bsprint\s*#?\s*-?\s*(\d+|" + "|".join(_NUMBER_WORDS) + r")\b",
+    re.IGNORECASE,
+)
 
 # "What is sprint 2 looking like" is about the whole sprint, so list more than a search would.
 SPRINT_ISSUES_SHOWN = 25
@@ -170,9 +179,17 @@ LIMIT $limit
 
 
 def sprint_name(text: str) -> str | None:
-    """"what's sprint 2 looking like" -> "sprint 2", to match against the sprint's name."""
+    """
+    "what's sprint two looking like" -> "sprint 2", to match against the sprint's name.
+
+    Number words are read as numbers, and the sprint's own name is matched loosely
+    ("sprint 2" is contained in "SCRUM Sprint 2"), so the site's naming does not matter.
+    """
     match = SPRINT_MENTION.search(text or "")
-    return f"sprint {match.group(1)}".lower() if match else None
+    if not match:
+        return None
+    number = match.group(1).lower()
+    return f"sprint {_NUMBER_WORDS.get(number, number)}"
 
 
 def _person(account_id, name, login) -> JiraPerson | None:
