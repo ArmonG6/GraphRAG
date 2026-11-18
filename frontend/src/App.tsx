@@ -131,6 +131,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // The sources in public.sources. null until the backend answers, and stays null when it has
   // no registry (no Postgres, or the API is down): the demo data then stands in for it.
   const [registry, setRegistry] = useState<Source[] | null>(null);
+  // Whether the registry has answered yet. While it is loading, no demo data is shown: a
+  // page that flashes made-up repositories is worse than one that says it is loading.
+  const [registryState, setRegistryState] = useState<"loading" | "ready" | "missing">("loading");
   // Ingestion runs started from this browser. They live in the API process, so they are polled.
   const [jobs, setJobs] = useState<IngestJob[]>([]);
   // What new questions are about. Empty means every source.
@@ -160,6 +163,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // What the picker lists: the real registry when the backend has one, the demo repositories
   // otherwise. The demo rows also carry the simulated ingestion the registry has no equivalent for.
   const pickSources = useMemo<PickSource[]>(() => {
+    if (registryState === "loading") return [];
     if (registry) {
       return registry.map((source) => {
         const job = jobFor(jobs, source.id);
@@ -204,13 +208,14 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
         .filter(Boolean)
         .join(" · "),
     }));
-  }, [registry, repos, jobs]);
+  }, [registry, registryState, repos, jobs]);
 
   // The real list of sources, once. Without one, the demo repositories are all the app knows.
   const refreshSources = useCallback(
     async (signal?: AbortSignal, initial = false) => {
       const response = await fetchSources(signal);
       if (!response?.available) return false;
+      setRegistryState("ready");
       setRegistry(response.sources);
       if (!initial) return true;
       // The registry's own selection is the default: it is what `run.py --all` ingests too.
@@ -233,9 +238,12 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     let cancelled = false;
     async function load(attempt: number) {
       const ok = await refreshSources(controller.signal, true).catch(() => false);
-      if (ok || cancelled) return;
+      if (cancelled) return;
+      if (ok) return;
       if (attempt < SOURCES_RETRIES) {
         setTimeout(() => void load(attempt + 1), SOURCES_RETRY_MS);
+      } else {
+        setRegistryState("missing"); // no backend: the demo repositories stand in for it
       }
     }
     void load(0);
@@ -662,6 +670,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
           </div>
           <RepoPicker
             sources={pickSources}
+            loading={registryState === "loading"}
             selection={selection}
             onToggle={toggleSource}
             onClear={() => chooseSelection({ repos: [], jiraProjects: [] })}

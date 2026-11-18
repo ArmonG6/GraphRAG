@@ -113,6 +113,21 @@ def test_a_two_line_systemexit_message_is_kept_whole():
     assert job.error.endswith("re-run to continue.")
 
 
+def test_the_reason_wins_over_the_closing_line_of_a_failed_source():
+    """run.py ends with "Some sources failed:", an indented "target: reason", then a closing line."""
+    output = (
+        "Skipping LLM enrichment (--skip-enrich)\n"
+        "Some sources failed:\n"
+        "  presmihaylov/todocheck: Stopped during pull requests: GitHub API rate limit reached; "
+        "it resets at 14:26.\n"
+        "Commits and the PRs done so far are saved; re-run to continue.\n"
+    )
+    job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=1, stdout=output)).start(8, "github", "a/b"))
+
+    assert job.error.startswith("presmihaylov/todocheck: Stopped during pull requests")
+    assert job.error.endswith("re-run to continue.")
+
+
 def test_a_step_with_no_message_says_what_exited():
     job = wait_for(JobRunner(run=lambda argv, **kw: result(returncode=3)).start(3, "jira", "s/ABC"))
 

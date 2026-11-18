@@ -175,10 +175,12 @@ def _last_error(output: str) -> str | None:
     """
     What to show when a run failed.
 
-    Ingestion exits with `raise SystemExit(message)`, and Python prints only the message:
-    one paragraph, which can be two lines ("Stopped during pull requests: <reason>" and
-    "re-run to continue"). A real traceback is skipped, frames and all, down to the
-    exception line that says what went wrong.
+    Ingestion exits with `raise SystemExit(message)`, and the tail of the output is a block
+    of plain lines: often "Some sources failed:", then one indented "target: reason" per
+    failure, then a closing line ("Commits and the PRs done so far are saved; re-run to
+    continue."). The reason is the longest of those lines, which is the one that says why;
+    a closing line is kept with it when it adds something. A real traceback is skipped,
+    frames and all, down to the exception that says what went wrong.
     """
     lines = [line.rstrip() for line in (output or "").splitlines() if line.strip()]
     if not lines:
@@ -187,13 +189,15 @@ def _last_error(output: str) -> str | None:
         last = max(i for i, line in enumerate(lines) if line.startswith("Traceback"))
         after = [line.strip() for line in lines[last + 1:]
                  if not line.strip().startswith(("File \"", "^"))]
-        message = " ".join(after) if after else lines[-1].strip()
-    else:
-        # No traceback: the message is the last paragraph, its lines joined.
-        paragraph = [lines[-1].strip()]
-        for line in reversed(lines[:-1]):
-            if line.startswith(" ") or line.startswith("$ "):
-                break
-            paragraph.insert(0, line.strip())
-        message = " ".join(paragraph)
-    return message[:300]
+        return (" ".join(after) if after else lines[-1].strip())[:300]
+
+    # The tail block: back to the last command echo ("$ ...") or a blank line.
+    block = [lines[-1].strip()]
+    for line in reversed(lines[:-1]):
+        if line.startswith("$ "):
+            break
+        block.insert(0, line.strip())
+    reason = max(block, key=len)
+    if block[-1] != reason and len(block[-1]) <= 120:
+        reason = f"{reason} {block[-1]}"
+    return reason[:300]

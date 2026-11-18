@@ -23,6 +23,8 @@ export interface PickSource {
 
 interface Props {
   sources: PickSource[];
+  /** The registry has not answered yet: say so rather than showing an empty list. */
+  loading?: boolean;
   selection: Selection;
   /** Add or remove one source. The picker stays open: questions can be about several at once. */
   onToggle: (kind: SourceKind, externalId: string) => void;
@@ -44,7 +46,9 @@ export function RepoName({ fullName }: { fullName: string }) {
 }
 
 /** The header's picker: which repositories and Jira projects questions are about. */
-export default function RepoPicker({ sources, selection, onToggle, onClear, onAdd, onShowProgress }: Props) {
+export default function RepoPicker({
+  sources, loading = false, selection, onToggle, onClear, onAdd, onShowProgress,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
@@ -140,7 +144,7 @@ export default function RepoPicker({ sources, selection, onToggle, onClear, onAd
       >
         <Icon name={everything ? "layers" : "repo"} />
         <span className="repo-button-label">
-          <span className="repo-name">{describeSelection(selection)}</span>
+          <span className="repo-name">{loading ? "Loading sources…" : describeSelection(selection)}</span>
         </span>
         {busy && <span className="repo-busy" title="A repository is being ingested" />}
         <Icon name="chevron" />
@@ -176,12 +180,19 @@ export default function RepoPicker({ sources, selection, onToggle, onClear, onAd
               </button>
             )}
 
+            {loading && <p className="repo-empty">Loading the sources from the backend…</p>}
             {repositories.length > 0 && <p className="repo-group">Repositories</p>}
             {repositories.map(row)}
             {projects.length > 0 && <p className="repo-group">Jira projects</p>}
             {projects.map(row)}
 
-            {shown.length === 0 && <p className="repo-empty">Nothing matches “{query.trim()}”.</p>}
+            {!loading && shown.length === 0 && (
+              <p className="repo-empty">
+                {sources.length === 0
+                  ? "No sources yet. Add a repository or a Jira project to start."
+                  : `Nothing matches “${query.trim()}”.`}
+              </p>
+            )}
           </div>
 
           <div className="repo-footer">
