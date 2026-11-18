@@ -1,8 +1,8 @@
 # Data ingestion
 
 Loads a GitHub repository's commits, files and pull requests into Postgres (`rag_db`), then uses an
-LLM to summarize each commit. Jira can be exported separately to NDJSON. The Postgres data is later
-loaded into Neo4j.
+LLM to summarize each commit. Jira issues, comments, changelog and worklogs are loaded into their own
+schema, and can also be exported to NDJSON. The Postgres data is later loaded into Neo4j.
 
 Commands assume a fresh Codespace. Run them from the repository root unless a section says otherwise.
 
@@ -141,20 +141,99 @@ python -m ingestion.neo4j_setup
 `neo4j_setup` needs Neo4j running and the graph loaded. For the graph loader and the rest of the app,
 see [`docs/local-setup.md`](../../docs/local-setup.md).
 
-## Jira export
+## Jira
 
-Jira Cloud only; this writes NDJSON, not Postgres. Set `JIRA_BASE_URL`, `JIRA_EMAIL` and
-`JIRA_API_TOKEN` in `backend/.env`, then from `backend/ingestion`:
+Jira Cloud only. Issues, comments, changelog and worklogs go into the `jira` schema, next to the
+GitHub tables in `public`. Create the tables once with `python setup_db.py --source jira` (or
+`--source both`).
+
+### One site
+
+Put `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` and `JIRA_PROJECTS` in `backend/.env`, then:
 
 ```bash
-python jira_ingest.py --project PROJ
-python jira_ingest.py --jql 'project = PROJ AND updated >= -30d' --limit 50
+python jira_ingest.py --project PROJ                    # that project
+python jira_ingest.py                                  # every project in JIRA_PROJECTS
+python jira_ingest.py --project PROJ --since 2026-01-01 --limit 50   # a quick check
 ```
 
-Output goes to `jira_export/` (`--out DIR` changes it) as `projects.ndjson`, `users.ndjson`,
-`issues.ndjson`, `issue_comments.ndjson`, `issue_changelog.ndjson`, `issue_worklogs.ndjson` and
-`manifest.json`. See [`JIRA_OUTPUT.md`](JIRA_OUTPUT.md) for the record contract and custom field
-settings.
+### Several sites
+
+`JIRA_SITES` lists the aliases, and each alias has its own settings, so one site's token is never
+sent to another:
+
+```bash
+JIRA_SITES=acme,oss
+JIRA_ACME_BASE_URL=https://acme.atlassian.net
+JIRA_ACME_EMAIL=you@acme.com
+JIRA_ACME_API_TOKEN=...
+JIRA_ACME_PROJECTS=SCRUM,ENG
+JIRA_OSS_BASE_URL=https://oss.atlassian.net
+JIRA_OSS_EMAIL=you@oss.example
+JIRA_OSS_API_TOKEN=...
+JIRA_OSS_PROJECTS=ENG
+```
+
+Then name the site and project, or let each site's `_PROJECTS` decide:
+
+```bash
+python jira_ingest.py --project acme/SCRUM --project oss/ENG
+python jira_ingest.py                       # every project every site lists
+```
+
+A bare `--project ENG` is only accepted when one site lists it; otherwise the error names the
+`acme/ENG` and `oss/ENG` forms to choose between.
+
+### What is stored
+
+Safe to re-run: every row is an upsert keyed on the site and Jira's id, so a re-run updates in
+place. `issues`, `issue_comments`, `issue_changelog` and `issue_worklogs` are the usual four;
+`projects`, `statuses`, `issue_types` and (from the Agile API) `boards` and `sprints` are created as
+they are met. A site that restricts the Agile API still gets its issues, just without sprint links.
+
+Two sites can share a project key or issue key, so the natural keys are `(site, jira_id)` and
+`(site, key)` and every table has its own `uid`. Atlassian account ids are the same on every site,
+so a person is one `jira.users` row.
+
+`--export DIR` also writes the NDJSON files (see [`JIRA_OUTPUT.md`](JIRA_OUTPUT.md)) and
+`--export-only DIR` writes them without touching Postgres, which is handy for a dump or a bug
+report.
+
+### Into the graph
+
+After the GitHub projection has run (it creates the `:User` nodes), run from `backend/`:
+
+```bash
+python ingestion/sync_jira_graph.py --dry-run
+python ingestion/sync_jira_graph.py
+```
+
+That adds `(:JiraProject)`, `(:JiraIssue)`, `(:JiraUser)`, `(:JiraBoard)` and `(:JiraSprint)` with
+their edges, plus `(:JiraUser)-[:SAME_PERSON_AS]->(:User)` for the people whose Jira email matches a
+commit email (the same evidence as the `jira.user_github_commits` view). `--only issues` refreshes
+one step, `--wipe` deletes only the Jira nodes.
+
+## The sources registry
+
+`public.sources` (created by `sources.sql`, applied by `setup_db.py`) lists every repository and Jira
+project that has been ingested, whether it is selected (the ones questions are answered from), and
+when it last synced. The API reads and writes it (`GET/POST /sources`, `PATCH /sources/{id}`), and
+`run.py --all` ingests everything selected.
+
+It only ever adds: reloading `schema.sql` or `jira_schema.sql` wipes that source's data, not the
+list.
+
+## Several repositories and projects at once
+
+```bash
+python run.py --repo owner/one --repo owner/two            # both, then LLM summaries
+python run.py --repo owner/one --project acme/SCRUM        # a repository and a Jira project
+python run.py --all --skip-enrich                          # every selected source
+python run.py --source jira --project acme/SCRUM           # Jira only
+```
+
+Each repository and project commits as it goes, so a rate limit or an expired token stops that one
+source and leaves the others finished.
 
 ## Check the results
 
@@ -188,6 +267,7 @@ Tables for each source are created by `setup_db.py`:
 
 | Source | File | Where the tables live |
 |---|---|---|
+| Registry | `sources.sql` | `public.sources` (never dropped; see above) |
 | GitHub | `schema.sql` | `public` |
 | Jira | `jira_schema.sql` | `jira` schema |
 | Join | `jira_github_join.sql` | view `jira.user_github_commits` (email match) |
@@ -198,7 +278,7 @@ python setup_db.py --source jira          # or github, or both (the default)
 
 Each file drops its own tables first, so reloading one source does not touch the other. The join view needs both schemas, so it is only created by `--source both`. Reloading `schema.sql` drops the join view too, so run `--source both` again afterwards.
 
-Pick the source for `run.py` with `--source github|jira|both` or `INGEST_SOURCE` in `backend/.env`. The flag wins. A Jira-only run skips the GitHub steps. There is no Jira loader yet, so only the tables exist.
+Pick the source for `run.py` with `--source github|jira|both` or `INGEST_SOURCE` in `backend/.env`. The flag wins. A Jira-only run skips the GitHub steps; see [Jira](#jira) for how a Jira project is named.
 
 **Warning:** `setup_db.py` (and `schema.sql` by hand) wipes the GitHub tables, the same as before. Back up `rag_db` before reloading.
 

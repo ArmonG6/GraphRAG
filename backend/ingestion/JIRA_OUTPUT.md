@@ -1,9 +1,12 @@
 # Jira export records
 
-`jira_ingest.py` fetches Jira Cloud data and writes normalized **NDJSON**: one JSON
-object per line, one file per record type, plus `manifest.json`. It does not create
-tables or write to Postgres. Loading these files into the database is owned by the
-schema work; this document is the contract between the two.
+`jira_ingest.py` fetches Jira Cloud data into normalized records. By default they go into
+the `jira` schema (see `jira_load.py`); with `--export DIR` they are also written as
+**NDJSON**: one JSON object per line, one file per record type, plus `manifest.json`, and
+`--export-only DIR` writes the files without touching Postgres.
+
+The same records feed both paths, so this document is the contract for the files *and* for
+the database: a field added here is a field the loader can store.
 
 Every record has `schema_version` (`1` for now). Re-running the export overwrites the
 files in `--out`; it is a full snapshot, not an incremental feed. `manifest.json` is
@@ -66,13 +69,14 @@ are made.
 | `id`, `key`, `url`, `self` | Jira's numeric id, human key, browse URL, REST URL |
 | `project_id`, `project_key`, `project_name` | |
 | `summary`, `description` | description is plain text, flattened from ADF |
-| `type`, `status`, `status_category`, `resolution`, `resolution_date`, `priority` | names, not ids |
+| `type`, `status`, `status_category`, `resolution`, `resolution_date`, `priority` | names |
+| `type_id`, `type_subtask`, `type_hierarchy_level`, `status_id`, `status_category_key` | Jira's ids and keys, for the `jira` tables (names alone are not enough to key them) |
 | `created`, `updated`, `due_date` | Jira timestamps as returned (ISO 8601 with offset) |
 | `reporter`, `assignee`, `creator` | `users.user_key`, nullable |
 | `labels`, `components`, `fix_versions`, `affects_versions` | arrays of strings |
-| `parent_key`, `epic_key` | issue keys, nullable |
+| `parent_key`, `parent_id`, `epic_key` | issue keys and id, nullable |
 | `story_points` | number, nullable |
-| `sprints` | array of sprint names |
+| `sprints`, `sprint_ids` | sprint names, and the ids that link to `jira.sprints` |
 | `time_estimate_seconds`, `time_spent_seconds`, `time_remaining_seconds` | integers |
 | `issue_links` | `[{type, direction: outward\|inward, key, summary}]` |
 
