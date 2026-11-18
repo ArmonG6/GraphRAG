@@ -27,7 +27,9 @@
 #     They are saved one PR at a time: if the rate limit runs out, the PRs done so far
 #     are kept, and a re-run picks the rest up.
 #   - Set OWNER / REPO / SINCE / TO below. SINCE = None means full history.
-#   - Switching to a different repo? Reload schema.sql first so repos don't mix.
+#   - Several repositories can live in one database: every row is keyed on the
+#     repository, so run.py --repo one --repo two fills both. Reload schema.sql only
+#     to start over.
 #
 # Safe to re-run: every insert is an upsert, and llm_data is never overwritten.
 #
@@ -60,6 +62,11 @@ import requests
 from dotenv import load_dotenv
 from pydriller import Repository
 from pydriller.domain.commit import ModificationType
+
+try:                                     # python -m ingestion.ingest
+    from . import sources
+except ImportError:                      # python ingest.py, from this folder
+    import sources
 
 # ---------------------------------------------------------------------
 # Config
@@ -99,9 +106,15 @@ def load_settings():
     load_dotenv(ENV_FILE, override=False)
 
 
-def connect():
-    """Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB. GitHub tables are in public."""
-    options = "-c search_path=public"
+def connect(schema="public"):
+    """
+    Postgres from PG_DSN if it is set, otherwise the Docker Postgres in DB.
+
+    The schema pins the search_path, so an unqualified table name always resolves to
+    the intended source: "public" for the GitHub tables, "jira,public" for the Jira
+    loader (which also writes the sources registry in public).
+    """
+    options = f"-c search_path={schema}"
     dsn = os.environ.get("PG_DSN")
     return psycopg2.connect(dsn, options=options) if dsn else psycopg2.connect(options=options, **DB)
 
@@ -515,9 +528,14 @@ def run(repo=None, since=None, limit=None, skip_prs=False):
     if not os.environ.get("GITHUB_TOKEN"):
         print("Warning: no GITHUB_TOKEN set; limited to 60 GitHub API requests/hour.")
 
+    external_id = sources.github_id(f"{OWNER}/{REPO}")
     conn = connect()
     try:
+        if sources.ensure_schema(conn):
+            print("Created public.sources (sources.sql)")
         with conn, conn.cursor() as cur:  # one transaction: all or nothing
+            source_id = sources.upsert_source(cur, sources.GITHUB, external_id, label=external_id)
+
             repo_id, repo_url = ingest_repository(cur)
             print(f"Repository id {repo_id} stored")
 
@@ -541,9 +559,13 @@ def run(repo=None, since=None, limit=None, skip_prs=False):
             try:
                 n_prs, n_reviews, n_comments = ingest_pull_requests(conn, repo_id, limit)
             except RateLimited as e:
+                with conn, conn.cursor() as cur:
+                    sources.record_sync(cur, source_id, error=str(e))
                 raise SystemExit(f"Stopped during pull requests: {e}\n"
                                  "Commits and the PRs done so far are saved; re-run to continue.")
             print(f"{n_prs} pull requests, {n_reviews} reviews, {n_comments} comments stored")
+        with conn, conn.cursor() as cur:
+            sources.record_sync(cur, source_id)
         print("Done")
     finally:
         conn.close()

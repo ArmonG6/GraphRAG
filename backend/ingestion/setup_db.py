@@ -27,9 +27,9 @@ HERE = Path(__file__).resolve().parent
 SOURCES = ("github", "jira", "both")
 
 FILES = {
-    "github": ["schema.sql"],
-    "jira": ["jira_schema.sql"],
-    "both": ["schema.sql", "jira_schema.sql", "jira_github_join.sql"],
+    "github": ["sources.sql", "schema.sql"],
+    "jira": ["sources.sql", "jira_schema.sql"],
+    "both": ["sources.sql", "schema.sql", "jira_schema.sql", "jira_github_join.sql"],
 }
 
 
@@ -54,8 +54,10 @@ def main():
 
     files = FILES[source]
     wipes = [f for f in files if f in ("schema.sql", "jira_schema.sql")]
-    print(f"Source: {source}  files: {', '.join(files)}")
-    print("Each file below drops its existing tables first: " + ", ".join(wipes))
+    listed = ", ".join(files)
+    print(f"Source: {source}  files: {listed}")
+    print("These files drop their existing tables first: " + ", ".join(wipes))
+    print("sources.sql only adds what is missing, so the source registry survives a reload.")
     if not args.yes:
         if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
             sys.exit("Cancelled.")
