@@ -232,10 +232,9 @@ the LLM writes. The backend terminal prints each query, and the answer says what
 
 These answers have no graph below them yet, since query results are rows rather than graph nodes.
 
-Not working yet, so don't be surprised:
-
-- **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
-  not used yet.
+Follow-up questions use the chat so far. Ask "Who worked on Jira authentication in 2022?", then
+"What about in 2021?": the second is rewritten from the last few turns to stand on its own, and the
+answer shows what it was understood as. A question that names its own subject is used as asked.
 
 ### Tests and CI
 
