@@ -238,16 +238,35 @@ the LLM writes. The backend terminal prints each query, and the answer says what
 
 These answers have no graph below them yet, since query results are rows rather than graph nodes.
 
-Not working yet, so don't be surprised:
+Follow-up questions use the chat so far. Ask "Who worked on Jira authentication in 2022?", then
+"What about in 2021?": the second is rewritten from the last few turns to stand on its own, and the
+answer shows what it was understood as. A question that names its own subject is used as asked.
 
-- **Follow-up questions** ("Who else worked on it?") lose the context, because the chat history is
-  not used yet.
+### Tests and CI
 
 The backend tests run offline, with no keys or databases needed. From `backend`:
 
 ```
 pytest
 ```
+
+GitHub runs the same checks on every pull request to `main`, and on every push to `main`
+(`.github/workflows/ci.yml`). They show on the pull request as two checks:
+
+- **backend:** a clean install of `requirements.txt` on Python 3.11, then `pytest`.
+- **frontend:** `npm ci`, then `npm run build`, which type-checks before it builds.
+
+A red X means one of them failed: click **Details** next to it for the output. To run the frontend
+check yourself, from `frontend` (`npm ci` reinstalls `node_modules` from `package-lock.json`):
+
+```
+npm ci
+npm run build
+```
+
+CI has no keys or databases, so the tests that need a live LLM, Neo4j or Postgres
+(`RUN_LIVE_TESTS`, `RUN_NEO4J_TESTS`, `RUN_DB_TESTS`) are skipped there, as they are in a plain
+`pytest`.
 
 ## 8. Day to day
 
