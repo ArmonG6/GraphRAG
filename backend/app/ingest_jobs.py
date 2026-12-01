@@ -1,0 +1,238 @@
+"""Running an ingestion from the app: one background job per source.
+
+The app can register a repository or a Jira project (`POST /sources`), and this runs the
+command that actually fills the database with it:
+
+    github  python ingestion/run.py --source github --repo owner/name [--skip-enrich]
+    jira    python ingestion/run.py --source jira --project site/KEY
+
+Each job is a subprocess, not a thread: ingestion is a long, self-contained run that
+prints its progress, and keeping it out of the API process means a crash or a Ctrl-C in
+one cannot take the server down. When the run finishes and Neo4j is configured, the
+projection is refreshed too (sync_github_graph.py or sync_jira_graph.py), because a
+source that is in Postgres but not the graph cannot be answered from.
+
+Nothing here decides what to ingest: the API passes the registry row, and the command is
+built from its kind and external_id. `JobRunner` keeps the status in memory; the lasting
+record is `sources.last_synced_at` / `sources.last_error`, which the ingestion writes.
+
+Jobs do not survive a restart of the API: after a restart, ask /sources what was synced.
+"""
+
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+INGESTION_DIR = BACKEND_DIR / "ingestion"
+
+# Lines of output kept per job for the app to show. A full log goes to the server's stdout.
+LOG_LINES = 80
+
+# How many ingestions may run at once. Two is enough for one person clicking around and
+# keeps a burst of clicks from opening a dozen clones and API request streams.
+MAX_RUNNING = 2
+
+QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
+
+
+def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
+    """
+    The commands one ingestion runs, in order. `target` is "owner/name" for a repository
+    and "<site>/<KEY>" for a Jira project.
+
+    The graph projection is only included when Neo4j is configured: without NEO4J_URI
+    there is nowhere to project it to, and failing the whole job over that would hide a
+    successful Postgres ingestion. After the projection, expertise.py builds the components
+    and scores the graph needs; `enrich=True` also summarizes and embeds pull requests,
+    which `run.py` does not do on its own.
+    """
+    python = sys.executable
+    if kind == "github":
+        ingest = [python, "ingestion/run.py", "--source", "github", "--repo", target]
+        if not enrich:
+            ingest.append("--skip-enrich")
+        steps = [ingest]
+        if enrich:
+            # run.py summarizes commits; pull requests and the vectors that search uses are
+            # separate jobs, and both must land before the graph is projected.
+            steps.append([python, "ingestion/summarize_prs.py"])
+            steps.append([python, "-m", "ingestion.embed_summaries"])
+        graph = [python, "ingestion/sync_github_graph.py"]
+        # Components and expertise scores are not in Postgres: expertise.py writes them into
+        # the graph, and without it every "who knows this component" question finds nothing.
+        after_graph = [[python, "ingestion/expertise.py"]]
+    elif kind == "jira":
+        ingest = [python, "ingestion/run.py", "--source", "jira", "--project", target]
+        steps = [ingest]
+        graph = [python, "ingestion/sync_jira_graph.py"]
+        after_graph = []
+    else:
+        raise ValueError(f"Unknown source kind {kind!r}")
+    if os.environ.get("NEO4J_URI"):
+        steps.append(graph)
+        steps.extend(after_graph)
+    return steps
+
+
+class Job:
+    """One ingestion run, as the app sees it."""
+
+    def __init__(self, source_id: int, kind: str, target: str):
+        self.source_id = source_id
+        self.kind = kind
+        self.target = target
+        self.status = QUEUED
+        self.started_at = dt.datetime.now(dt.timezone.utc).isoformat()
+        self.finished_at: str | None = None
+        self.error: str | None = None
+        self.lines: collections.deque[str] = collections.deque(maxlen=LOG_LINES)
+
+    def add_line(self, line: str) -> None:
+        self.lines.append(line.rstrip())
+
+    def as_dict(self) -> dict:
+        return {
+            "source_id": self.source_id,
+            "kind": self.kind,
+            "target": self.target,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "error": self.error,
+            "log": list(self.lines),
+        }
+
+
+class JobRunner:
+    """Starts ingestions and remembers how they went. One per API process."""
+
+    def __init__(self, run=subprocess.run):
+        # `run` is injected by tests: no process is started there.
+        self._run = run
+        self._jobs: dict[int, Job] = {}
+        self._lock = threading.Lock()
+
+    # -- reading ------------------------------------------------------------------
+    def get(self, source_id: int) -> Job | None:
+        with self._lock:
+            return self._jobs.get(source_id)
+
+    def all(self) -> list[Job]:
+        with self._lock:
+            return sorted(self._jobs.values(), key=lambda job: job.started_at, reverse=True)
+
+    def running(self) -> int:
+        with self._lock:
+            return sum(1 for job in self._jobs.values() if job.status in (QUEUED, RUNNING))
+
+    # -- writing ------------------------------------------------------------------
+    def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False) -> Job:
+        """
+        Start one ingestion, or raise ValueError when it cannot start: the same source is
+        already being ingested, or too many are running.
+        """
+        with self._lock:
+            existing = self._jobs.get(source_id)
+            if existing and existing.status in (QUEUED, RUNNING):
+                raise ValueError(f"{target} is already being ingested.")
+            if sum(1 for job in self._jobs.values() if job.status in (QUEUED, RUNNING)) >= MAX_RUNNING:
+                raise ValueError(
+                    f"{MAX_RUNNING} ingestions are already running; wait for one to finish."
+                )
+            job = Job(source_id, kind, target)
+            self._jobs[source_id] = job
+
+        thread = threading.Thread(
+            target=self._work, args=(job, command(kind, target, enrich=enrich)), daemon=True,
+            name=f"ingest-{source_id}",
+        )
+        thread.start()
+        return job
+
+    def _work(self, job: Job, steps: list[list[str]]) -> None:
+        job.status = RUNNING
+        try:
+            for step in steps:
+                job.add_line("$ " + " ".join(step))
+                result = self._run(
+                    step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=os.environ.copy(),
+                )
+                for line in (result.stdout or "").splitlines():
+                    job.add_line(line)
+                for line in (result.stderr or "").splitlines():
+                    job.add_line(line)
+                if result.returncode != 0:
+                    job.status = FAILED
+                    job.error = _last_error(result.stderr or result.stdout) or \
+                        f"{' '.join(step[:3])} exited with {result.returncode}."
+                    break
+            else:
+                job.status = SUCCEEDED
+        except Exception as error:  # noqa: BLE001 - a broken command must show up as a failed job
+            job.status = FAILED
+            job.error = str(error)
+            job.add_line(f"Failed to run: {error}")
+        finally:
+            job.finished_at = dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def _last_error(output: str) -> str | None:
+    """
+    What to show when a run failed.
+
+    Ingestion exits with `raise SystemExit(message)`, and the tail of the output is a block
+    of plain lines: often "Some sources failed:", then one indented "target: reason" per
+    failure, then a closing line ("Commits and the PRs done so far are saved; re-run to
+    continue."). The reason is the longest of those lines, which is the one that says why;
+    a closing line is kept with it when it adds something. A real traceback is skipped,
+    frames and all, down to the exception that says what went wrong.
+    """
+    lines = [line.rstrip() for line in (output or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    if any(line.startswith("Traceback") for line in lines):
+        last = max(i for i, line in enumerate(lines) if line.startswith("Traceback"))
+        after = [line.strip() for line in lines[last + 1:]
+                 if not line.strip().startswith(("File \"", "^"))]
+        # The exception itself is the last line after the frames; the lines before it are
+        # the source that raised, which says nothing to a person reading a toast.
+        return _with_hint((after[-1] if after else lines[-1].strip())[:300])
+
+    # The tail block: back to the last command echo ("$ ...") or a blank line.
+    block = [lines[-1].strip()]
+    for line in reversed(lines[:-1]):
+        if line.startswith("$ "):
+            break
+        block.insert(0, line.strip())
+    reason = max(block, key=len)
+    if block[-1] != reason and len(block[-1]) <= 120:
+        reason = f"{reason} {block[-1]}"
+    return _with_hint(reason[:300])
+
+
+# The failures people actually hit, and what to do about them. GitHub answers 404 for a
+# private repository it cannot see, which otherwise reads as "the repository is gone".
+HINTS = (
+    ("404 Client Error: Not Found for url: https://api.github.com/",
+     "GitHub cannot see that repository: it is private, or the owner/name is wrong. "
+     "Add GITHUB_TOKEN to backend/.env, with read access to it."),
+    ("403 Client Error: Forbidden for url: https://api.github.com/",
+     "GitHub refused the request: the token may lack access to the repository, or the "
+     "60-requests-an-hour anonymous limit is spent."),
+    ('No Jira site is configured',
+     "Add the site's settings to backend/.env: JIRA_SITES or JIRA_BASE_URL, with its email and token."),
+)
+
+
+def _with_hint(reason: str) -> str:
+    for marker, hint in HINTS:
+        if marker in reason:
+            return f"{reason[:220]} — {hint}"
+    return reason

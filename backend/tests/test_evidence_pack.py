@@ -36,8 +36,10 @@ def test_a_topic_question_records_the_searches_and_expert_lookups():
     )
     assert evidence.route == "topical" and evidence.empty_reason is None
     tools = [c.tool for c in evidence.tool_calls]
-    assert tools[:2] == ["search_commits_by_topic", "search_prs_by_topic"]
-    assert set(tools[2:]) == {"get_experts_for_component"}
+    # The Jira issue search runs next to the commits: the fake data has no Jira, so it finds nothing.
+    assert tools[:3] == ["search_commits_by_topic", "search_prs_by_topic", "search_issues_by_topic"]
+    assert evidence.tool_calls[2].result_count == 0
+    assert set(tools[3:]) == {"get_experts_for_component"}
     assert all(c.step == "retrieve_topical" and c.error is None and c.duration_ms >= 0 for c in evidence.tool_calls)
 
     search = evidence.tool_calls[0]
@@ -69,8 +71,9 @@ def test_a_person_lookup_records_the_profile_and_what_it_holds():
         '{"type": "structural", "person": "Ada"}',
         "Ada Park [Contributor1] works on the cache [Component1].",
     )
-    [call] = evidence.tool_calls
+    call, person_issues = evidence.tool_calls
     assert (call.tool, call.inputs, call.result_count) == ("get_contributor_activity", {"name": "Ada"}, 1)
+    assert person_issues.tool == "issues_for_person"  # the fake data has no Jira: nothing, but looked up
     profile = state["profile"]
     assert profile.contributor.contributor_id in call.returned_ids
     assert {c.sha for c in profile.recent_commits} <= set(call.returned_ids)

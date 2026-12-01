@@ -25,6 +25,7 @@ from retrieval.backend import get_graph_driver
 from retrieval.components import changes_with_everything, match_component
 from retrieval.models import ContributorProfile, ContributorRef, ContributorRow, ExpertRow
 from retrieval.neo4j_search import to_commit_ref, to_datetime
+from retrieval import scope
 from retrieval.people import match_rank
 from retrieval.period import start_of
 
@@ -38,7 +39,8 @@ log = logging.getLogger(__name__)
 COMPONENT_BY_KEY = "MATCH (c:Component {component_key: $key}) RETURN c.component_key AS key"
 
 COMPONENTS = """
-MATCH (c:Component) WHERE $repo IS NULL OR c.repo = $repo
+MATCH (c:Component)
+WHERE ($repo IS NULL OR c.repo = $repo) AND ($repos IS NULL OR c.repo IN $repos)
 RETURN c.component_key AS key, c.name AS name
 ORDER BY key
 """
@@ -172,21 +174,29 @@ def _activity(row: dict[str, Any], key: str) -> dict[str, Any]:
     }
 
 
-def resolve_component_key(component: str, repo: str | None = None, *, driver: Driver | None = None) -> str | None:
+def resolve_component_key(component: str, repo: str | None = None, *, repos: list[str] | None = None,
+                          driver: Driver | None = None) -> str | None:
     """The component_key a name refers to ("issue tracker" -> "owner/repo:issuetracker"), or None.
 
     Takes a name as people say it (see retrieval.components.match_component) or a full key. An
     exact key or name is taken as it is, so "owner/repo:root" never turns into "(root)".
+    `repos` limits the names to those repositories.
     """
     component = (component or "").strip()
     if not component:
         return None
+    selected = scope.allowed(repo, repos)
     if ":" in component:
         if _read(driver, COMPONENT_BY_KEY, key=component):
-            return component
+            prefix = component.split(":", 1)[0]
+            if selected is None or prefix in selected:
+                return component
+            log.info("   %s is not one of the selected repositories", prefix)
+            return None
         prefix, component = component.split(":", 1)
         repo = repo or prefix.strip() or None
-    rows = _read(driver, COMPONENTS, repo=repo)
+        selected = scope.allowed(repo, repos)
+    rows = _read(driver, COMPONENTS, repo=repo, repos=list(selected) if selected else None)
     name = match_component(component, [row["name"] for row in rows])
     if name is None:
         log.info('   no component matches "%s"', component)

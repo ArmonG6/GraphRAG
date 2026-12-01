@@ -9,6 +9,7 @@ from retrieval.models import ContributorProfile, ExpertRow, QueryResult
 EXPECTED = {
     "search_commits_by_topic": {"topic", "repo", "component", "limit", "since", "until"},
     "search_prs_by_topic": {"topic", "repo", "component", "limit", "since", "until"},
+    "search_issues_by_topic": {"topic", "projects", "limit", "since", "until"},
     "get_experts_for_component": {"component", "limit"},
     "get_component_contributors": {"component", "since", "until"},
     "get_contributor_activity": {"name", "since", "until"},

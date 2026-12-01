@@ -75,7 +75,7 @@ def test_crash_mid_stream_ends_with_an_error_event_without_internals(monkeypatch
         raise RuntimeError("neo4j password is hunter2")
 
     monkeypatch.setattr(api, "stream_question", crash)
-    _use_llm(monkeypatch)
+    _use_llm(monkeypatch, "{}")  # a configured model: the crash is the point of the test
     res = client.post("/chat/stream", json={"question": "Who knows caching?"})
     lines = [json.loads(line) for line in res.text.splitlines() if line.strip()]
     assert lines[0]["type"] == "start"

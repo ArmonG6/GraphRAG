@@ -25,9 +25,9 @@ GitHub repo -> ingestion (Postgres) -> LLM summaries -> embeddings -> graph load
 
 | Folder | Contents |
 |--------|----------|
-| `backend/ingestion/` | Writes the data: Postgres schema, GitHub ingestion, LLM enrichment, embeddings and the Neo4j vector indexes. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
+| `backend/ingestion/` | Writes the data: Postgres schema, GitHub and Jira ingestion, LLM enrichment, embeddings and the Neo4j vector indexes. See [`backend/ingestion/USAGE.md`](backend/ingestion/USAGE.md) for how to run it. |
 | `backend/retrieval/` | Reads the data: read-only Cypher runner, topic search over the commit embeddings and graph traversal over Neo4j. Answers from stub data unless `RETRIEVAL_BACKEND=neo4j`. |
-| `backend/app/` | LLM agent steps: query classification, context assembly and answer generation with citation checking. |
+| `backend/app/` | The HTTP API (`/chat`, `/chat/stream`, `/sources`) and the LLM agent steps: query classification, context assembly and answer generation with citation checking. |
 | `backend/tests/` | Tests for retrieval and the LLM steps. |
 | `frontend/` | Chat interface. |
 
@@ -137,7 +137,13 @@ Codespaces secrets. If a key is ever exposed, revoke it and create a new one.
   requests included), commit embeddings with topic search over Neo4j, expertise scores per component
   with expert, contributor and person lookups over Neo4j, the question-answering pipeline, and the
   chat UI talking to it through `POST /chat`.
-- Planned: pull request summaries and search, documentation and Jira ingestion.
+- Working, multi-source: Jira ingestion into the `jira` schema from several Jira sites at once,
+  several repositories in one database, the `public.sources` registry the app reads and writes
+  (`GET/POST /sources`), a header picker that sends the selected sources with each question, and
+  answers that cite Jira issues next to the commits and pull requests (a person's own issues too),
+  and ingestion started from the app (`POST /sources/{id}/ingest`, a background job per source).
+- Planned: pull request summaries and search, documentation ingestion, and semantic search over
+  issues (they are searched by words today, as they carry no embeddings).
 
 ## Team
 

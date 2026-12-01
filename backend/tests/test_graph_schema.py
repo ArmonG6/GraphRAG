@@ -40,8 +40,10 @@ def test_schema_warns_about_counting_reviews():
 
 
 def test_schema_names_nothing_from_the_old_description():
-    for stale in ("display_name", "github_login", "is_excluded", "is_merge", "pr_key", "file_key",
-                  "path_prefix", ":Issue", ":Symbol", ":Identity", "INCLUDES", "PART_OF", "CLOSES"):
+    # Names from the earlier design that never made it into the graph. display_name and PART_OF
+    # are not on the list: the Jira projection really does store display names and parent links.
+    for stale in ("github_login", "is_excluded", "is_merge", "pr_key", "file_key",
+                  "path_prefix", ":Issue", ":Symbol", ":Identity", "INCLUDES", "CLOSES"):
         assert stale not in GRAPH_SCHEMA, stale
 
 

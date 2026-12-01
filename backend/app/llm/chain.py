@@ -42,11 +42,13 @@ from app.llm.prompts.followup_rewriter import Turn, rewrite_followup
 from app.llm.prompts.user_query_classifier import classify_question
 from app.llm.llm_output_schemas import AnswerResult, QueryPlan
 from app.llm.time_window import TimeWindow, parse_time_range
-from retrieval import traversal, vector_search
+from retrieval import issues, traversal, vector_search
 from retrieval.components import changes_with_everything
 from retrieval.cypher_runner import run_cypher
 from retrieval.period import within
-from retrieval.models import CommitHit, ContributorProfile, ContributorRow, ExpertRow, PullRequestHit, QueryResult
+from retrieval.models import (
+    CommitHit, ContributorProfile, ContributorRow, ExpertRow, IssueHit, PullRequestHit, QueryResult,
+)
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +95,8 @@ class PipelineState(TypedDict, total=False):
     contributors: list[ContributorRow]      # set by retrieval
     pr_hits: list[PullRequestHit]           # set by retrieval (topical questions)
     commit_hits: list[CommitHit]            # set by retrieval (topical questions)
+    issue_hits: list[IssueHit]              # set by retrieval (topical questions, when Jira is in scope)
+    person_issues: list[IssueHit]           # set by retrieval: the Jira issues a named person is on
     earlier_commit_hits: list[CommitHit]    # set by retrieval: latest matches from outside a time limit that had none
     period: str                             # set by retrieval: the dates a time limit kept to, "2026-05-12 to today"
     cypher: QueryResult                     # set by retrieval (questions that need their own query)
@@ -117,7 +121,7 @@ def time_window(plan: QueryPlan, today: date | None = None) -> TimeWindow | None
 
 
 def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
-                        today: date | None = None) -> PipelineState:
+                        today: date | None = None, scope=None) -> PipelineState:
     """Follow graph relationships from the person and/or component the question names.
 
     Callers only route here when the plan names at least one of them. The repo
@@ -147,13 +151,21 @@ def retrieve_structural(plan: QueryPlan, calls: ToolCallLog | None = None, *,
         update["profile"] = calls.run(
             "get_contributor_activity", traversal.get_contributor_activity, name=plan.person, **dates,
             reason=f'The question names "{plan.person}", so find who that is and what they have worked on{during}.')
+        if scope is None or scope.jira_projects:
+            update["person_issues"] = calls.run(
+                "issues_for_person", issues.issues_for_person, name=plan.person,
+                projects=list(scope.jira_projects) if scope and scope.jira_projects else None,
+                reason=f'Find the Jira issues assigned to or filed by "{plan.person}", which commits do not show.')
+        else:
+            update["person_issues"] = []
     if not plan.component:
         return update
-    key = traversal.resolve_component_key(plan.component, plan.repo)  # the lookups get the exact key
+    key = traversal.resolve_component_key(  # the lookups get the exact key
+        plan.component, plan.repo, repos=list(scope.repos) if scope and scope.repos else None)
     if key is None:
         log.info('   no component is called "%s"; searching for it as a topic instead', plan.component)
         topical = plan.model_copy(update={"type": "topical", "topic_text": plan.component, "component": None, "person": None})
-        found = retrieve_topical(topical, calls, today=today, search_reason=(
+        found = retrieve_topical(topical, calls, today=today, scope=scope, search_reason=(
             f'No component is called "{plan.component}", so search commit summaries for it instead.'))
         # The search kept to the time limit too, and its notes say how.
         notes = found["notes"] + [f'No component is called "{plan.component}", so it was searched for as a topic.']
@@ -189,7 +201,8 @@ def top_components(commit_hits: list[CommitHit], pr_hits: list[PullRequestHit], 
 
 
 def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
-                     search_reason: str | None = None, today: date | None = None) -> PipelineState:
+                     search_reason: str | None = None, today: date | None = None,
+                     scope=None) -> PipelineState:
     """Search commits and PRs by topic, then walk the graph to the experts of the components they touch.
 
     Search finds what the question is about; the expertise scores come from each
@@ -209,26 +222,35 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     notes = [] if window else _time_notes(plan)
     if window:
         log.info('   time limit "%s": %s', window.phrase, window.describe())
-    component = traversal.resolve_component_key(plan.component, plan.repo) if plan.component else None
+    selected = list(scope.repos) if scope and scope.repos else None
+    component = (traversal.resolve_component_key(plan.component, plan.repo, repos=selected)
+                 if plan.component else None)
     if plan.component and component is None:
         # Filtering on a component that doesn't exist would find nothing: search everything instead.
         notes.append(f'No component is called "{plan.component}", so the search covers the whole repository.')
-    scope = {"topic": topic, "repo": plan.repo, "component": component}
+    filters = {"topic": topic, "repo": plan.repo, "component": component, "repos": selected}
     dates = {"since": window.since, "until": window.until} if window else {}
     during = f" from {window.describe()}" if window else ""
     commit_hits = calls.run(
-        "search_commits_by_topic", vector_search.search_commits_by_topic, **scope, **dates,
+        "search_commits_by_topic", vector_search.search_commits_by_topic, **filters, **dates,
         reason=search_reason or f'Find the commits{during} whose summaries are closest in meaning to "{topic}".')
     pr_hits = calls.run(
-        "search_prs_by_topic", vector_search.search_prs_by_topic, **scope, **dates, limit=TOPICAL_PRS,
+        "search_prs_by_topic", vector_search.search_prs_by_topic, **filters, **dates, limit=TOPICAL_PRS,
         reason=f'Find pull requests{during} about "{topic}", which also show who reviewed the work.')
+    issue_hits: list[IssueHit] = []
+    if scope is None or scope.jira_projects:
+        # A selection without Jira projects means "answer from these repositories only".
+        issue_hits = calls.run(
+            "search_issues_by_topic", issues.search_issues_by_topic, topic=topic,
+            projects=list(scope.jira_projects) if scope and scope.jira_projects else None, **dates,
+            reason=f'Find Jira issues{during} about "{topic}", which say what was wanted and what happened.')
     earlier: list[CommitHit] = []
     if window:
         notes.append(f'Time limit "{window.phrase}": the commit and pull request searches only covered '
                      f"{window.describe()}. Expert scores cover each person's whole history.")
         if not commit_hits and not pr_hits:
             latest = calls.run(
-                "search_commits_by_topic", vector_search.search_commits_by_topic, **scope,
+                "search_commits_by_topic", vector_search.search_commits_by_topic, **filters,
                 reason=f'Nothing from {window.describe()} matched "{topic}", so find the latest matching work '
                        "from any time.")
             earlier = sorted((hit for hit in latest if not within(hit.committed_at, window.since, window.until)),
@@ -245,6 +267,7 @@ def retrieve_topical(plan: QueryPlan, calls: ToolCallLog | None = None, *,
     update: PipelineState = {
         "commit_hits": commit_hits,
         "pr_hits": pr_hits,
+        "issue_hits": issue_hits,
         "experts": experts,
         "notes": notes,
         "tool_calls": calls.calls,
@@ -354,8 +377,9 @@ def _log_found(update: PipelineState, seconds: float) -> None:
     """What a retrieval route returned, with the top search hits."""
     found = [_plural(len(update[key]), word)
              for key, word in (("commit_hits", "commit"), ("pr_hits", "pull request"),
+                               ("issue_hits", "Jira issue"),
                                ("experts", "expert"), ("contributors", "contributor"))
-             if key in update]
+             if key in update and (update[key] or key != "issue_hits")]
     if "profile" in update:
         found.append("a profile" if update["profile"] else "no profile")
     if update.get("earlier_commit_hits"):
@@ -401,8 +425,12 @@ def route_after_query(state: PipelineState) -> str:
     return "assemble" if result is not None and result.ok else "query_failed"
 
 
-def build_pipeline(llm: BaseChatModel):
-    """Build the compiled LangGraph pipeline. `llm` is used for every LLM step."""
+def build_pipeline(llm: BaseChatModel, scope=None):
+    """Build the compiled LangGraph pipeline. `llm` is used for every LLM step.
+
+    `scope` (retrieval.scope.Scope) is the sources the app has selected: the classifier's
+    repository guess is kept inside it, and every lookup that can be is limited to it.
+    """
 
     def understand(state: PipelineState) -> PipelineState:
         history = state.get("history") or []
@@ -421,6 +449,8 @@ def build_pipeline(llm: BaseChatModel):
     def classify(state: PipelineState) -> PipelineState:
         start = time.perf_counter()
         plan = classify_question(state["question"], llm)
+        if scope is not None:
+            plan = scope.constrain(plan)
         log.info("1. Classify (LLM, %.1fs): %s", time.perf_counter() - start, describe_plan(plan))
         if plan.reason:
             log.info("   why: %s", plan.reason)
@@ -429,7 +459,7 @@ def build_pipeline(llm: BaseChatModel):
     def search(state: PipelineState) -> PipelineState:
         log.info('2. Search for "%s"', state["plan"].topic_text)
         start = time.perf_counter()
-        update = retrieve_topical(state["plan"])
+        update = retrieve_topical(state["plan"], scope=scope)
         _log_found(update, time.perf_counter() - start)
         return update
 
@@ -438,7 +468,7 @@ def build_pipeline(llm: BaseChatModel):
         named = [f'{label} "{value}"' for label, value in (("person", plan.person), ("component", plan.component)) if value]
         log.info("2. Look up %s in the graph", " and ".join(named))
         start = time.perf_counter()
-        update = retrieve_structural(plan)
+        update = retrieve_structural(plan, scope=scope)
         _log_found(update, time.perf_counter() - start)
         return update
 
@@ -459,6 +489,8 @@ def build_pipeline(llm: BaseChatModel):
             notes=state.get("notes", []),
             period=state.get("period"),
             earlier_commit_hits=state.get("earlier_commit_hits", []),
+            issue_hits=state.get("issue_hits", []),
+            person_issues=state.get("person_issues", []),
         )
         omitted = ", ".join(f"{n} {section}" for section, n in context.omitted.items())
         log.info("3. Context for the LLM: %s characters, %s, graph of %s and %s%s",
@@ -546,7 +578,7 @@ def evidence_for(state: PipelineState) -> Evidence:
 # --- Entry point ----------------------------------------------------------------------
 
 def answer_question(question: str, llm: BaseChatModel | None = None, *,
-                    history: Sequence[Turn] = ()) -> PipelineState:
+                    history: Sequence[Turn] = (), scope=None) -> PipelineState:
     """Answer one question end to end. Returns the final pipeline state.
 
     `history` is the chat before this question, oldest first; with it, a follow-up is
@@ -561,7 +593,7 @@ def answer_question(question: str, llm: BaseChatModel | None = None, *,
     log.info('=== Question: "%s" (model: %s%s)', question,
              getattr(llm, "model_name", None) or type(llm).__name__, after)
     start = time.perf_counter()
-    state = build_pipeline(llm).invoke({"question": question, "history": list(history)})
+    state = build_pipeline(llm, scope).invoke({"question": question, "history": list(history)})
     log.info("=== Done in %.1fs", time.perf_counter() - start)
     return state
 
@@ -627,23 +659,29 @@ def run_neo4j_trace(topic: str, out: Callable[[str], None] = print) -> Assembled
     plan = QueryPlan(type="topical", topic_text=topic)
     retrieved = retrieve_topical(plan)
     hits = retrieved.get("commit_hits", [])
+    issues = retrieved.get("issue_hits", [])
     context = assemble_context(
         topic=topic,
         profile=retrieved.get("profile"),
         experts=retrieved.get("experts", []),
         pr_hits=retrieved.get("pr_hits", []),
         commit_hits=hits,
+        issue_hits=issues,
         notes=retrieved.get("notes", []),
     )
     out(f'=== Topic search on the real graph: "{topic}"')
-    out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')} and "
-        f"{_plural(len(retrieved.get('experts', [])), 'expert')} (experts come from python -m ingestion.expertise).")
+    out(f"Retrieved {_plural(len(hits), 'commit')}, {_plural(len(retrieved.get('pr_hits', [])), 'pull request')}"
+        + (f", {_plural(len(issues), 'Jira issue')}" if issues else "")
+        + f" and {_plural(len(retrieved.get('experts', [])), 'expert')} "
+        f"(experts come from python -m ingestion.expertise; Jira issues from ingestion/sync_jira_graph.py).")
     for hit in hits:
         first_line = hit.message.strip().splitlines()[0][:70] if hit.message.strip() else ""
         out(f"  {hit.similarity:.3f}  {hit.sha[:7]}  {first_line}  ({hit.author.display_name})")
     for pr in retrieved.get("pr_hits", []):
         reviewers = ", ".join(dict.fromkeys(r.display_name for r in pr.reviewers)) or "no reviews"
         out(f"  {pr.similarity:.3f}  #{pr.number}  {pr.title[:62]}  ({pr.author.display_name}; reviewed by {reviewers})")
+    for issue in issues:
+        out(f"  {issue.score:.3f}  {issue.key}  {issue.summary[:70]}  ({issue.status or 'no status'})")
     for row in retrieved.get("experts", []):
         out(f"  expert in {row.component_key.split(':', 1)[-1]}: {row.contributor.display_name} "
             f"({row.score:.0%}, {row.commit_count} commits, {row.review_count} reviews)")

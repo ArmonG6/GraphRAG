@@ -19,7 +19,13 @@ def test_connects_with_pg_dsn_and_otherwise_to_the_docker_postgres(script, monke
     monkeypatch.delenv("PG_DSN")
     script.connect()
 
-    assert calls == [(("postgresql://postgres:secret@localhost:5432/rag_db",), {}), ((), script.DB)]
+    # Both scripts pin the GitHub tables' schema, so an unqualified name never reaches the
+    # jira schema (each schema has its own users table).
+    public = {"options": "-c search_path=public"}
+    assert calls == [
+        (("postgresql://postgres:secret@localhost:5432/rag_db",), public),
+        ((), {**public, **script.DB}),
+    ]
 
 
 @SCRIPTS

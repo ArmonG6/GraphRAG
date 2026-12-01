@@ -38,7 +38,7 @@ _HIDDEN_ERRORS = {
 }
 
 # Fields of the retrieval models that hold the IDs citations point to.
-_ID_FIELDS = ("sha", "pr_key", "contributor_id", "component_key")
+_ID_FIELDS = ("sha", "pr_key", "contributor_id", "component_key", "issue_key")
 _ID_LIST_FIELDS = ("file_keys", "component_keys", "commit_shas")
 
 EMPTY_REASONS: dict[Route, str] = {

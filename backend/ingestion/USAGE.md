@@ -1,9 +1,10 @@
-# Repo ingestion
+# Data ingestion
 
-Loads a GitHub repository's users, commits, files and diffs, plus its pull requests with their
-reviews and comments, into Postgres (`rag_db`), then uses an LLM to summarize each commit. The Postgres data is later loaded into Neo4j.
+Loads a GitHub repository's commits, files and pull requests into Postgres (`rag_db`), then uses an
+LLM to summarize each commit. Jira issues, comments, changelog and worklogs are loaded into their own
+schema, and can also be exported to NDJSON. The Postgres data is later loaded into Neo4j.
 
-All commands below are run from this folder (`backend/ingestion/`).
+Commands assume a fresh Codespace. Run them from the repository root unless a section says otherwise.
 
 | File | What it does |
 |------|--------------|
@@ -17,216 +18,294 @@ All commands below are run from this folder (`backend/ingestion/`).
 | `seed_data.sql` | Demo data for testing the graph loader, on ids from 9,000,001 so it can't collide with real data. Run it after `schema.sql`. |
 | `neo4j_setup.py` | Creates and checks the Neo4j vector indexes on the commit and pull request embeddings, after the graph is loaded. Run from `backend/`: `python -m ingestion.neo4j_setup`. |
 | `expertise.py` | Scores who knows each component (top-level folder, or "(root)") from commits and reviews of other people's pull requests, and writes the components, scores and authors without a GitHub account into Neo4j. Run from `backend/` after the graph loader: `python -m ingestion.expertise` (`--report` prints the scores, `--dry-run` shows what would be written). |
+| `jira_schema.sql` | Creates the Jira tables in the `jira` schema. **Drops the Jira tables first**; the GitHub tables in `public` are untouched. |
+| `jira_ingest.py` | Loads Jira issues, comments, changelog and worklogs into the `jira` schema, or exports them to NDJSON with `--export-only`. Needs `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`. |
+| `setup_db.py` | Creates the tables for one source or both: `--source github`, `jira` or `both`. See [Sources: GitHub, Jira, or both](#sources-github-jira-or-both). |
 | `migrations/` | Changes for databases that already hold data. `001_add_commit_embeddings.sql` and `002_add_pull_request_embeddings.sql` add the embedding columns to commits and pull requests without dropping anything. Each is safe to run more than once. |
 
-## One-time setup
+## First run in a Codespace
 
+```bash
+# Python packages
+test -d backend/.venv || python -m venv backend/.venv
+source backend/.venv/bin/activate
+pip install -r backend/requirements.txt
+
+# Postgres on port 5433, matching backend/.env.example
+docker start rag_db >/dev/null 2>&1 || docker run -d --name rag_db \
+  -e POSTGRES_PASSWORD=postgres -p 5433:5432 \
+  -v rag_db_data:/var/lib/postgresql/data postgres:16
+for _ in {1..30}; do docker exec rag_db pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+docker exec rag_db psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'rag_db'" \
+  | grep -q 1 || docker exec rag_db psql -U postgres -c "CREATE DATABASE rag_db;"
+
+# Tables and settings
+docker cp backend/ingestion/schema.sql rag_db:/schema.sql
+docker exec rag_db psql -U postgres -d rag_db -f /schema.sql
+[ -f backend/.env ] || cp backend/.env.example backend/.env
+
+# Smoke test: newest 5 commits and 5 PRs, no LLM calls
+cd backend/ingestion
+env -u GITHUB_TOKEN python run.py --repo presmihaylov/todocheck --sample --skip-enrich
 ```
-pip install -r ../requirements.txt
+
+- `schema.sql` drops and recreates every table, so only run this block on a new database.
+- On a new database, the `NOTICE ... does not exist, skipping` lines are normal.
+- `env -u GITHUB_TOKEN` ignores the Codespace's built-in token. Without a token in
+  `backend/.env`, the smoke test stays within GitHub's 60 requests/hour.
+- To use the default repo (`presmihaylov/todocheck`), omit `--repo`.
+
+After closing and reopening the Codespace, from the repository root:
+
+```bash
+docker start rag_db
+source backend/.venv/bin/activate
+cd backend/ingestion
 ```
 
-This installs the whole backend, including `langchain-openai`, which `enrich.py` uses to call
-models through OpenRouter.
+If the container was removed, rerun the `docker run` and readiness lines from the quick start, but
+not `schema.sql` unless you want a clean database. `backend/.env` is git-ignored; never commit real
+keys.
 
-### Start Postgres (Docker, e.g. in a Codespace)
+## Full run
 
+Put these in `backend/.env` (from `backend/ingestion`, that is `../.env`) first:
+
+| Setting | Value |
+|---------|-------|
+| `OPENROUTER_API_KEY` | OpenRouter key (`sk-or-...`). `ENRICH_KEY` wins if both are set. |
+| `GITHUB_TOKEN` | Personal access token. PRs cost about 4 requests each, so a full repo needs one. |
+| `LLM_MODEL` | Optional OpenRouter model slug; default `anthropic/claude-haiku-5.5`. |
+| `PG_DSN` | Already matches the Docker Postgres (`localhost:5433/rag_db`). |
+
+Then, from `backend/ingestion`:
+
+```bash
+env -u GITHUB_TOKEN python run.py --repo owner/name
 ```
-docker run -d --name rag_db -e POSTGRES_PASSWORD=postgres -p 5433:5432 -v rag_db_data:/var/lib/postgresql/data postgres:16
-sleep 5
-export PGPASSWORD=postgres
-psql -h localhost -p 5433 -U postgres -c "CREATE DATABASE rag_db;"
-psql -h localhost -p 5433 -U postgres -d rag_db -f schema.sql
-```
 
-- `sleep 5` gives Postgres time to start. Without it the next commands fail with
-  "server closed the connection unexpectedly".
-- `-v rag_db_data:...` keeps the data in a Docker volume so it survives container restarts.
-- Port 5433 is used so it does not clash with any Postgres already on 5432.
-  Without `PG_DSN` (see "Settings" below), `ingest.py` and `enrich.py` connect to this container
-  on port 5433 (the `DB` dict at the top of each). For a different Postgres, set `PG_DSN`.
-
-After a Codespace restart, start the container again with `docker start rag_db`. If that fails
-with an error about the container's layer, remove it with `docker rm -f rag_db`, run the setup
-above again, and re-ingest.
-
-## Run the pipeline (`run.py`)
-
-```
-export PGPASSWORD=postgres
-export ENRICH_KEY=sk-or-...     # type your real key here; not needed with --skip-enrich
-env -u GITHUB_TOKEN python run.py --repo owner/name --sample        # newest 5 commits and 5 PRs
-env -u GITHUB_TOKEN python run.py --repo owner/name                 # whole repo, then LLM summaries
-```
+`env -u` lets the token in `backend/.env` be used instead of the Codespace's. If you exported your
+own `GITHUB_TOKEN` in the terminal, omit `env -u GITHUB_TOKEN`; terminal settings win over `.env`.
 
 | Option | Meaning |
 |--------|---------|
-| `--repo owner/name` | Repository to ingest. Defaults to `OWNER` / `REPO` at the top of `ingest.py`. |
-| `--since YYYY-MM-DD` | Only commits and PRs after this date (PRs by creation date). Default is full history. |
-| `--skip-prs` | Do not ingest pull requests, reviews and comments. |
-| `--skip-enrich` | Only ingest into Postgres; do not call the LLM. |
-| `--sample` | Only the newest 5 commits and 5 PRs, ingested and enriched. Use it to check that the setup works before a full (paid) run. |
+| `--repo owner/name` | Repository to ingest (default: `presmihaylov/todocheck`). |
+| `--since YYYY-MM-DD` | Only commits and PRs after this date (PRs by creation date). |
+| `--skip-prs` | Skip pull requests, reviews and comments. |
+| `--skip-enrich` | Ingest only; do not call the LLM. |
+| `--sample` | Only the newest 5 commits and 5 PRs. |
 
-Always try `--sample` first. A full run afterwards only does the missing work.
+Always run `--sample` first; a full run afterwards only does the missing work. Without a GitHub
+token, use `--skip-prs` for a full repo because 60 requests/hour is not enough for many PRs. If the
+rate limit runs out, the run stops, keeps what it stored, and a re-run continues.
 
-### Settings
+The two steps can also run alone:
 
-Instead of exporting them in every terminal, the settings can go in `backend/.env` (copy
-`backend/.env.example`), which is git-ignored:
-
-| Setting | Used for |
-|---------|----------|
-| `PG_DSN` | The Postgres to use, e.g. `postgresql://postgres:postgres@localhost:5433/rag_db`. Without it: the container above, with `PGPASSWORD`. |
-| `OPENROUTER_API_KEY` | The summaries' OpenRouter key. `ENRICH_KEY` wins when it is set. |
-| `GITHUB_TOKEN` | Your GitHub token, see "Pull requests need a GitHub token" below. |
-
-Anything set in the terminal wins over the file. In a Codespace, keep `env -u GITHUB_TOKEN` in
-front of the command so the built-in token doesn't hide the one in the file.
-
-The two steps can also be run on their own:
-```
+```bash
 env -u GITHUB_TOKEN python ingest.py --repo owner/name [--since YYYY-MM-DD] [--skip-prs]
 python enrich.py [--limit 5]
 ```
 
-Re-running is safe: every insert is an upsert, and `llm_data` is never overwritten.
+Re-running is safe: inserts are upserts and `llm_data` is never overwritten. At the end of
+ingestion, commits whose email is not linked to a GitHub account borrow the account of commits with
+the same author name, but only when that name maps to exactly one account.
 
-At the end of ingestion, any commit GitHub could not tie to an account (for example one made
-with a work email) is linked to the account of other commits with the same author name. This only happens
-when the name maps to exactly one account, so two different people with the same name are never
-merged. It prints how many commits it matched.
+**Switching to another repository:** reload `schema.sql` first, or the two repos will mix.
 
-### Pull requests need a GitHub token
+## LLM summaries
 
-Each pull request takes about 4 GitHub API requests (its commits, reviews, and two kinds of
-comments). Without a token you get 60 requests an hour, which covers `--sample` but not a full
-repo: todocheck's 140 PRs need about 560. Create a personal access token at
-github.com/settings/tokens (a fine-grained token with read-only access to public repositories is
-enough) and use it instead of the Codespace's built-in token:
-```
-export GITHUB_TOKEN=github_pat_...     # your own token; replaces the built-in one in this terminal
-python run.py --repo owner/name        # no `env -u GITHUB_TOKEN` now
-```
-PRs are saved one at a time. If the rate limit runs out anyway, the run stops with the time it
-resets, keeps the commits and the PRs already stored, and a re-run fills in the rest.
+`enrich.py` processes every commit where `llm_data IS NULL`. Each result is saved on its own, so it
+is safe to stop and restart. A commit that still fails after 3 attempts is skipped and counted as
+failed; a re-run retries it.
 
-What is stored:
-- `pull_requests`: title, body, state, author, created/closed/merged dates, `merge_commit_sha`.
-- `pull_request_commits`: the commits on the PR branch.
-- `pull_request_reviews`: each submitted review (APPROVED, CHANGES_REQUESTED, COMMENTED or
-  DISMISSED), with reviewer and text.
-- `pull_request_comments`: `conversation` comments on the PR page, and `review` comments on a
-  line of the diff (with the file `path`).
+The stored JSON contains `summary`, `task`, `category`, `priority` and `skills`. To redo summaries:
 
-**Squash-merged PRs:** their branch commits never land on the default branch, so
-`pull_request_commits` matches nothing in `commits`. The commit that did land is
-`pull_requests.merge_commit_sha`. See the comment in `schema.sql`.
-
-**Already have data from before PRs were added?** Reloading `schema.sql` would wipe it,
-summaries included. Add just the new tables instead:
-```
-sed -n '/^CREATE TABLE pull_requests/,/^COMMIT;/p' schema.sql | sed '1i BEGIN;' | psql -h localhost -p 5433 -U postgres -d rag_db
+```bash
+docker exec rag_db psql -U postgres -d rag_db -c "UPDATE commits SET llm_data = NULL;"
+python enrich.py
 ```
 
-**Switching to a different repo?** Reload the schema first so two repos do not mix:
-```
-psql -h localhost -p 5433 -U postgres -d rag_db -f schema.sql
-```
+Reloading `schema.sql` also wipes the summaries, so avoid it after a paid run. Each commit sends at
+most about 8,000 characters of diff; check the model price before switching `LLM_MODEL`.
 
-## How the LLM summaries work (`enrich.py`)
+## Embeddings and Neo4j
 
-Reads every commit where `llm_data IS NULL`, sends the commit message, file list and truncated
-diffs to an LLM, and stores the result as JSON text in `commits.llm_data`.
+From `backend`, with the virtual environment active:
 
-If the commit came from a pull request (squash-merged from it, or on its branch), the prompt also
-gets the PR's title, description and the PR author's own comments, which often explain *why* the
-change was made. Reviews and other people's comments are left out, so a summary never credits the
-author with a reviewer's idea. Run ingestion (with PRs) before enrichment to get this; `run.py`
-does them in that order.
-
-Result shape:
-
-```json
-{
-  "summary":  "One sentence on what the commit does and why",
-  "task":     "short-kebab-case-component-name",
-  "category": "feature | bugfix | refactor | docs | test | chore",
-  "priority": "critical | high | normal | low",
-  "skills":   ["python", "git"]
-}
+```bash
+python -m ingestion.embed_commits --dry-run
+python -m ingestion.embed_commits
+python -m ingestion.neo4j_setup
 ```
 
-### Prerequisites
+`--dry-run` makes no API calls. Commits without a summary are skipped, so run the summaries first.
+`neo4j_setup` needs Neo4j running and the graph loaded. For the graph loader and the rest of the app,
+see [`docs/local-setup.md`](../../docs/local-setup.md).
 
-An OpenRouter key (starts with `sk-or-`): create one at openrouter.ai/settings/keys and put it in
-`backend/.env` as `OPENROUTER_API_KEY`, or export it as `ENRICH_KEY`, which wins when both are set.
-`ENRICH_KEY` is a separate name on purpose, so a key exported in the terminal never gets mixed up
-with keys other tools use.
+## Jira
 
-The model can be anything OpenRouter offers. The default is `anthropic/claude-haiku-5.5`; pick
-another with `LLM_MODEL`, using the slug from openrouter.ai/models:
+Jira Cloud only. Issues, comments, changelog and worklogs go into the `jira` schema, next to the
+GitHub tables in `public`. Create the tables once with `python setup_db.py --source jira` (or
+`--source both`).
+
+### One site
+
+Put `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` and `JIRA_PROJECTS` in `backend/.env`, then:
+
+```bash
+python jira_ingest.py --project PROJ                    # that project
+python jira_ingest.py                                  # every project in JIRA_PROJECTS
+python jira_ingest.py --project PROJ --since 2026-01-01 --limit 50   # a quick check
 ```
-export LLM_MODEL=openai/gpt-5-mini
+
+### Several sites
+
+`JIRA_SITES` lists the aliases, and each alias has its own settings, so one site's token is never
+sent to another:
+
+```bash
+JIRA_SITES=acme,oss
+JIRA_ACME_BASE_URL=https://acme.atlassian.net
+JIRA_ACME_EMAIL=you@acme.com
+JIRA_ACME_API_TOKEN=...
+JIRA_ACME_PROJECTS=SCRUM,ENG
+JIRA_OSS_BASE_URL=https://oss.atlassian.net
+JIRA_OSS_EMAIL=you@oss.example
+JIRA_OSS_API_TOKEN=...
+JIRA_OSS_PROJECTS=ENG
 ```
-The model must support tool calling, which `enrich.py` uses to get structured output back. Most
-current models do; OpenRouter shows it on each model's page.
 
-**Never paste a key into chat, code or a commit.** Set it only in your own terminal or in
-`backend/.env`. If a key is ever exposed, revoke it and create a new one.
+Then name the site and project, or let each site's `_PROJECTS` decide:
 
-### Output
+```bash
+python jira_ingest.py --project acme/SCRUM --project oss/ENG
+python jira_ingest.py                       # every project every site lists
+```
 
-One line per commit (`[3/184] a1b2c3d bugfix  Fixes ...`) and a final
-`Done: N analyzed, M failed` line.
+A bare `--project ENG` is only accepted when one site lists it; otherwise the error names the
+`acme/ENG` and `oss/ENG` forms to choose between.
 
-### Behavior worth knowing
+### What is stored
 
-- **Resumable:** each commit is saved on its own, so you can stop (Ctrl+C) and restart. Only
-  rows still NULL are processed.
-- **Failures:** a commit that errors after 3 retries is skipped and counted as failed. Re-run to
-  retry just those.
-- **Redo some or all summaries:** set them back to NULL, then run again.
-  ```
-  psql -h localhost -p 5433 -U postgres -d rag_db -c "UPDATE commits SET llm_data = NULL;"
-  ```
-- **Cost control:** each commit sends at most about 8,000 characters of diff
-  (`MAX_PATCH_CHARS_*` at the top of `enrich.py`). The default model, Claude Haiku 5.5, is cheap;
-  check the price before switching `LLM_MODEL` to a larger one, and use `--sample` first.
-- **Switching models mid-way:** only commits still NULL are processed, so a re-run with a new
-  `LLM_MODEL` leaves earlier summaries as they are. Set them back to NULL (above) to redo them all
-  with the same model.
-- **Reloading `schema.sql` wipes the summaries**, so avoid it after a paid run.
+Safe to re-run: every row is an upsert keyed on the site and Jira's id, so a re-run updates in
+place. `issues`, `issue_comments`, `issue_changelog` and `issue_worklogs` are the usual four;
+`projects`, `statuses`, `issue_types` and (from the Agile API) `boards` and `sprints` are created as
+they are met. A site that restricts the Agile API still gets its issues, just without sprint links.
+
+Two sites can share a project key or issue key, so the natural keys are `(site, jira_id)` and
+`(site, key)` and every table has its own `uid`. Atlassian account ids are the same on every site,
+so a person is one `jira.users` row.
+
+`--export DIR` also writes the NDJSON files (see [`JIRA_OUTPUT.md`](JIRA_OUTPUT.md)) and
+`--export-only DIR` writes them without touching Postgres, which is handy for a dump or a bug
+report.
+
+### Into the graph
+
+After the GitHub projection has run (it creates the `:User` nodes), run from `backend/`:
+
+```bash
+python ingestion/sync_jira_graph.py --dry-run
+python ingestion/sync_jira_graph.py
+```
+
+That adds `(:JiraProject)`, `(:JiraIssue)`, `(:JiraUser)`, `(:JiraBoard)` and `(:JiraSprint)` with
+their edges, plus `(:JiraUser)-[:SAME_PERSON_AS]->(:User)` for the people whose Jira email matches a
+commit email (the same evidence as the `jira.user_github_commits` view). `--only issues` refreshes
+one step, `--wipe` deletes only the Jira nodes.
+
+## The sources registry
+
+`public.sources` (created by `sources.sql`, applied by `setup_db.py`) lists every repository and Jira
+project that has been ingested, whether it is selected (the ones questions are answered from), and
+when it last synced. The API reads and writes it (`GET/POST /sources`, `PATCH /sources/{id}`), and
+`run.py --all` ingests everything selected.
+
+It only ever adds: reloading `schema.sql` or `jira_schema.sql` wipes that source's data, not the
+list.
+
+## Starting an ingestion from the app
+
+`backend/app/ingest_jobs.py` runs the same commands for you, one background job per source:
+
+```bash
+curl -X POST localhost:8000/sources/1/ingest          # start (202), one process, background
+curl "localhost:8000/sources/1/ingest?enrich=true"    # ... and summarize every commit (LLM, slow)
+curl localhost:8000/ingest                            # how it is going
+```
+
+In the UI, adding a repository or Jira project starts it, and clicking a row that says
+"not ingested yet" or "failed" starts (or retries) it. The row then shows "ingesting now…"
+and finally "synced …" or "failed: <why>".
+
+What runs is `run.py --source github|jira …` followed by the graph projection
+(`sync_github_graph.py` / `sync_jira_graph.py`) **when `NEO4J_URI` is set** — without Neo4j
+there is nowhere to project to, and the job still counts as successful.
+
+The API process needs the same settings the command needs: `PGPASSWORD` or `PG_DSN`, and
+`GITHUB_TOKEN` (pull requests cost about 4 requests each; without a token the run stops at
+60 requests an hour, keeps the commits, and says so). Jobs live in the API process: restart
+it and `/ingest` is empty, while `sources.last_synced_at` and `sources.last_error` keep the
+lasting record.
+
+## Several repositories and projects at once
+
+```bash
+python run.py --repo owner/one --repo owner/two            # both, then LLM summaries
+python run.py --repo owner/one --project acme/SCRUM        # a repository and a Jira project
+python run.py --all --skip-enrich                          # every selected source
+python run.py --source jira --project acme/SCRUM           # Jira only
+```
+
+Each repository and project commits as it goes, so a rate limit or an expired token stops that one
+source and leaves the others finished.
 
 ## Check the results
 
-```
-psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT count(*) FROM commits;"
-psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT left(sha,7), llm_data FROM commits WHERE llm_data IS NOT NULL LIMIT 5;"
-psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT count(*) FROM commits WHERE llm_data IS NULL;"
-psql -h localhost -p 5433 -U postgres -d rag_db -c "SELECT (SELECT count(*) FROM pull_requests) prs, (SELECT count(*) FROM pull_request_reviews) reviews, (SELECT count(*) FROM pull_request_comments) comments;"
+```bash
+docker exec rag_db psql -U postgres -d rag_db -c \
+  "SELECT (SELECT count(*) FROM commits) commits, (SELECT count(*) FROM commits WHERE llm_data IS NOT NULL) summarized, (SELECT count(*) FROM pull_requests) prs;"
+docker exec rag_db psql -U postgres -d rag_db -c \
+  "SELECT left(sha,7), llm_data FROM commits WHERE llm_data IS NOT NULL LIMIT 3;"
 ```
 
 ## Troubleshooting
 
-- **`401 Unauthorized` from api.github.com:** the Codespace's built-in `GITHUB_TOKEN` is rejected
-  for these calls. Run with `env -u GITHUB_TOKEN ...`, or set `GITHUB_TOKEN` to your own personal
-  access token for a higher rate limit (5000/hr instead of 60/hr).
-- **`Stopped during pull requests: GitHub API rate limit reached`:** wait until the time shown, or
-  set `GITHUB_TOKEN` to your own token (see "Pull requests need a GitHub token"), then re-run.
-- **`relation "pull_requests" does not exist`:** your database predates PR ingestion. Add the new
-  tables with the `sed ... | psql` command in that section.
-- **`password authentication failed`:** `PGPASSWORD` is not set in this terminal. Exports do not
-  carry across terminals, so set it again, or set `PG_DSN` in `backend/.env`, which holds the
-  password.
-- **`Connection refused`:** the container is not running. Check `docker ps`, then `docker start rag_db`.
-- **`server closed the connection unexpectedly`:** Postgres is still starting. Wait a few seconds
-  and try again.
-- **`database "rag_db" does not exist`:** this is a fresh container. Run the `CREATE DATABASE` and
-  `schema.sql` commands from the setup section, then re-ingest.
-- **`syntax error near unexpected token newline`:** a command contained `<...>` angle brackets.
-  Replace the whole placeholder, brackets included, with the real value.
-- **Commits with `author_id` NULL:** the commit email is not tied to a GitHub account and the author
-  name did not match a single account. The raw `author_name` and `author_email` are kept so they
-  can be matched later.
+- **`401 Unauthorized` from api.github.com:** the Codespace token is rejected. Use
+  `env -u GITHUB_TOKEN ...`, or put your own token in `backend/.env`.
+- **GitHub rate limit reached:** wait until the time shown, or set `GITHUB_TOKEN` in `backend/.env`;
+  a re-run continues where it stopped.
+- **`Connection refused`:** the container is not running. Run `docker start rag_db`.
+- **`server closed the connection unexpectedly`:** Postgres is still starting; wait a few seconds.
+- **`password authentication failed`:** `PG_DSN` is missing or wrong. The quick start puts it in
+  `backend/.env`; otherwise set `PGPASSWORD=postgres`.
+- **`database "rag_db" does not exist`:** run the `CREATE DATABASE` command from the quick start.
+- **`relation "pull_requests" does not exist`:** the database predates PR ingestion. There is no
+  migration for those tables yet, so reload `schema.sql` on a fresh database and re-ingest.
+- **`column "embedding" does not exist`:** apply
+  `migrations/001_add_commit_embeddings.sql` instead of reloading `schema.sql`.
+- **`docker run` says the name is already in use:** use `docker start rag_db`.
+
+## Sources: GitHub, Jira, or both
+
+Tables for each source are created by `setup_db.py`:
+
+| Source | File | Where the tables live |
+|---|---|---|
+| Registry | `sources.sql` | `public.sources` (never dropped; see above) |
+| GitHub | `schema.sql` | `public` |
+| Jira | `jira_schema.sql` | `jira` schema |
+| Join | `jira_github_join.sql` | view `jira.user_github_commits` (email match) |
+
+```bash
+python setup_db.py --source jira          # or github, or both (the default)
+```
+
+Each file drops its own tables first, so reloading one source does not touch the other. The join view needs both schemas, so it is only created by `--source both`. Reloading `schema.sql` drops the join view too, so run `--source both` again afterwards.
+
+Pick the source for `run.py` with `--source github|jira|both` or `INGEST_SOURCE` in `backend/.env`. The flag wins. A Jira-only run skips the GitHub steps; see [Jira](#jira) for how a Jira project is named.
+
+**Warning:** `setup_db.py` (and `schema.sql` by hand) wipes the GitHub tables, the same as before. Back up `rag_db` before reloading.
 
 ## Credit
 

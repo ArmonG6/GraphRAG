@@ -18,15 +18,17 @@ comments as reviews of their own) and bots.
 import logging
 import time
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from langchain_core.embeddings import Embeddings
 from neo4j import READ_ACCESS, Driver
+from neo4j.exceptions import ClientError
 
 from app.llm.embedding_provider import get_embedder
 from ingestion.neo4j_setup import INDEX_NAME, PR_INDEX_NAME
 from retrieval.backend import get_graph_driver
 from retrieval.components import component_keys
+from retrieval import scope
 from retrieval.models import CommitHit, CommitRef, PullRequestHit, ReviewerRef
 from retrieval.people import contributor_for
 from retrieval.period import start_of
@@ -43,7 +45,7 @@ MATCH (c:Commit)
   SEARCH c IN (VECTOR INDEX {INDEX_NAME} FOR $vector LIMIT $k) SCORE AS score
 WITH c, score WHERE count {{ (c)-[:PARENT]->() }} <= 1
 MATCH (c)-[:IN]->(r:Repository)
-WHERE $repo IS NULL OR r.full_name = $repo
+WHERE ($repo IS NULL OR r.full_name = $repo) AND ($repos IS NULL OR r.full_name IN $repos)
 OPTIONAL MATCH (u:User)-[:AUTHORED]->(c)
 OPTIONAL MATCH (c)-[:MODIFIES]->(f:File)
 WITH c, score, r, u, collect(f.path) AS paths
@@ -68,6 +70,7 @@ ORDER BY score DESC
 SEARCH_COMMITS_IN_PERIOD = """
 MATCH (c:Commit)-[:IN]->(r:Repository)
 WHERE c.embedding IS NOT NULL AND ($repo IS NULL OR r.full_name = $repo)
+  AND ($repos IS NULL OR r.full_name IN $repos)
   AND count { (c)-[:PARENT]->() } <= 1
 WITH c, r, vector.similarity.cosine(c.embedding, $vector) AS score
 WITH collect({c: c, r: r, score: score}) AS scored, max(score) AS best, percentileCont(score, 0.5) AS typical
@@ -121,7 +124,7 @@ SEARCH_PRS = f"""CYPHER 25
 MATCH (p:PullRequest)
   SEARCH p IN (VECTOR INDEX {PR_INDEX_NAME} FOR $vector LIMIT $k) SCORE AS score
 MATCH (p)-[:IN]->(r:Repository)
-WHERE $repo IS NULL OR r.full_name = $repo
+WHERE ($repo IS NULL OR r.full_name = $repo) AND ($repos IS NULL OR r.full_name IN $repos)
 WITH p, r, score
 """ + _PR_DETAILS
 
@@ -130,6 +133,7 @@ WITH p, r, score
 SEARCH_PRS_IN_PERIOD = """CYPHER 25
 MATCH (p:PullRequest)-[:IN]->(r:Repository)
 WHERE p.embedding IS NOT NULL AND ($repo IS NULL OR r.full_name = $repo)
+  AND ($repos IS NULL OR r.full_name IN $repos)
 WITH p, r, vector.similarity.cosine(p.embedding, $vector) AS score
 WITH collect({p: p, r: r, score: score}) AS scored, max(score) AS best, percentileCont(score, 0.5) AS typical
 UNWIND scored AS x
@@ -241,6 +245,7 @@ def _split_component(component: str | None, repo: str | None) -> tuple[str | Non
 # --- The search ------------------------------------------------------------------------
 
 def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[str, str], *,
+            repos: Sequence[str] | None = None,
             since: date | None, until: date | None, driver: Driver | None,
             embedder: Embeddings | None) -> list[dict[str, Any]]:
     """Embed `topic` and run the search: queries[0] over all history, queries[1] inside a time limit.
@@ -249,6 +254,10 @@ def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[
     one embedding the topic.
     """
     timed = since is not None or until is not None
+    selected = scope.allowed(repo, repos)
+    if repo is not None and selected is not None and repo not in selected:
+        log.info("   %s is not one of the selected repositories; no search", repo)
+        return []
     embedder = embedder or get_embedder()
     start = time.perf_counter()
     vector = embedder.embed_query(topic.strip())
@@ -257,11 +266,21 @@ def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[
 
     driver = driver or get_graph_driver()
     start = time.perf_counter()
-    query, params = queries[0], {"vector": vector, "k": k, "repo": repo}
+    query, params = queries[0], {
+        "vector": vector, "k": k, "repo": repo, "repos": list(selected) if selected else None,
+    }
     if timed:
         query, params = queries[1], params | {"since": start_of(since), "until": start_of(until)}
-    with driver.session(default_access_mode=READ_ACCESS) as session:
-        rows = session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
+    try:
+        with driver.session(default_access_mode=READ_ACCESS) as session:
+            rows = session.execute_read(lambda tx: [record.data() for record in tx.run(query, **params)])
+    except ClientError as error:
+        if _missing_index(error):
+            # A graph from before the index existed, or one the setup has not seen: no hits is
+            # the honest answer, not a failed question.
+            log.warning("   no %s vector index in the graph yet; run python -m ingestion.neo4j_setup", what)
+            return []
+        raise
     kind = "search inside the time limit" if timed else "vector search"
     log.info("   Neo4j %s of %s: %d candidates (%.2fs)", kind, what, len(rows), time.perf_counter() - start)
 
@@ -276,6 +295,12 @@ def _search(what: str, topic: str, repo: str | None, limit: int, queries: tuple[
     return rows
 
 
+def _missing_index(error: Exception) -> bool:
+    """True for "this graph has no such vector index", which is a setup step, not a failure."""
+    message = str(error).lower()
+    return "index" in message and ("does not exist" in message or "indexnotfound" in message)
+
+
 def _in_folder(hits: list, folder: str | None) -> list:
     if not folder:
         return hits
@@ -288,6 +313,7 @@ def search_commits(
     component: str | None = None,
     limit: int = 10,
     *,
+    repos: Sequence[str] | None = None,
     since: date | None = None,
     until: date | None = None,
     driver: Driver | None = None,
@@ -297,12 +323,14 @@ def search_commits(
 
     Without a time limit this uses the vector index. With `since` and/or `until` it keeps only
     commits from that period that clearly match the topic (see SEARCH_COMMITS_IN_PERIOD).
+    `repos` limits the search to the selected repositories; a component key naming another
+    repository finds nothing.
     """
     if not topic or not topic.strip() or limit < 1:
         return []
     repo, folder = _split_component(component, repo)
     rows = _search("commits", topic, repo, limit, (SEARCH_COMMITS, SEARCH_COMMITS_IN_PERIOD),
-                   since=since, until=until, driver=driver, embedder=embedder)
+                   repos=repos, since=since, until=until, driver=driver, embedder=embedder)
     hits = _in_folder([hit for hit in map(to_commit_hit, rows) if hit is not None], folder)
     return hits[:limit]
 
@@ -313,6 +341,7 @@ def search_prs(
     component: str | None = None,
     limit: int = 10,
     *,
+    repos: Sequence[str] | None = None,
     since: date | None = None,
     until: date | None = None,
     driver: Driver | None = None,
@@ -323,12 +352,13 @@ def search_prs(
     Pull requests that were not merged are included (PullRequestHit.merged_at is None). With a
     component, only pull requests that changed files in it are kept, so unmerged ones drop out.
     With `since` and/or `until`, only pull requests opened in that period that clearly match the
-    topic (see SEARCH_PRS_IN_PERIOD).
+    topic (see SEARCH_PRS_IN_PERIOD). `repos` limits the search to the selected repositories.
     """
     if not topic or not topic.strip() or limit < 1:
         return []
     repo, folder = _split_component(component, repo)
     rows = _search("pull requests", topic, repo, limit, (SEARCH_PRS, SEARCH_PRS_IN_PERIOD),
-                   since=since, until=until, driver=driver, embedder=embedder)
+                   repos=repos, since=since, until=until, driver=driver, embedder=embedder)
     hits = _in_folder([hit for hit in map(to_pr_hit, rows) if hit is not None], folder)
+    return hits[:limit]
     return hits[:limit]

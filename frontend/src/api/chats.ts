@@ -3,6 +3,7 @@
 // changes this file and leaves the components alone.
 
 import { mockResponse } from "./mock";
+import type { Selection } from "./sources";
 import type { ChatResponse, ProgressStep } from "./types";
 
 export type ChatMessage =
@@ -22,7 +23,10 @@ export interface Chat {
   pinned: boolean;
   /** Set when the chat is deleted. A deleted chat is hidden, and can be restored until it is removed for good. */
   deletedAt: string | null;
-  /** The repository the chat asks about ("owner/name"); null for all repositories. Missing on older saved chats. */
+  /** The sources the chat asks about. Missing on older saved chats: see chatSelection(). */
+  selection?: Selection;
+  /** The repository the chat asks about ("owner/name"); null for all repositories. Older saved chats
+   *  only have this, so chatSelection() reads it when `selection` is missing. */
   repo?: string | null;
 }
 
@@ -52,7 +56,7 @@ export function chatTitle(question: string): string {
   return text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 1).trimEnd()}…` : text;
 }
 
-export function newChat(question: string, repo: string | null): Chat {
+export function newChat(question: string, repo: string | null, selection?: Selection): Chat {
   const at = new Date().toISOString();
   return {
     id: newId(),
@@ -62,8 +66,18 @@ export function newChat(question: string, repo: string | null): Chat {
     messages: [],
     pinned: false,
     deletedAt: null,
+    selection,
     repo,
   };
+}
+
+/**
+ * The sources a chat is about. Older saved chats only recorded one repository, so their
+ * selection is that repository, or everything when they recorded none.
+ */
+export function chatSelection(chat: Chat): Selection {
+  if (chat.selection) return chat.selection;
+  return { repos: chat.repo ? [chat.repo] : [], jiraProjects: [] };
 }
 
 export function loadChats(): Chat[] {

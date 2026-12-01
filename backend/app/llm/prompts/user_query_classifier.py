@@ -19,9 +19,9 @@ from app.llm.llm_output_schemas import QueryPlan
 log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
-You classify questions about one software repository's contributors and code, \
-so the system knows how to look up the answer in a graph of contributors, commits, \
-pull requests, files and components.
+You classify questions about a software project's contributors, code and issue \
+tracker, so the system knows how to look up the answer in a graph of contributors, \
+commits, pull requests, files, components and Jira issues.
 
 Rules:
 - First write the reason: one short sentence saying what the question asks, and so how \
@@ -34,14 +34,19 @@ knows it or works on it, or what someone has worked on or is an expert in.
 components. Choose query even when the question names a person or component, and \
 still fill in the person, component and time range it names.
 - topical: the question is about a feature, behaviour or concept that must first be \
-found by searching commit and pull request descriptions.
+found by searching commit, pull request and Jira issue descriptions. A question naming \
+an issue ("what is SCRUM-52 about?", "what happened with the retry ticket?") is topical: \
+the issue search finds it.
+- Jira questions are answerable: an issue by key or by subject, who is assigned to what, \
+which issues are open or done, what a person is working on. Put the subject in topic_text; \
+an issue key such as SCRUM-52 belongs in topic_text too, never in component.
 - A concept such as "caching logic" is a topic. A named part of the code is a component: \
 "the cache component", "the cache folder", "the storage subsystem", "the api module", \
 "the auth package" or "the utils directory". Put just its name in component ("storage").
 - A single file, such as "the README", "the Makefile" or "src/server.go", is not a \
 component. A question about who changed, wrote or knows one file is a query: leave \
 component empty.
-- unsupported: anything not about this repository's contributors, code or history, \
+- unsupported: anything not about this project's contributors, code, history or issues, \
 including requests to write code, general knowledge, and opinions.
 - Never judge or rank people's worth, skill or performance. Such questions are unsupported.
 - If you are unsure whether the question can be answered, choose unsupported.
@@ -62,6 +67,19 @@ EXAMPLES: list[tuple[str, QueryPlan]] = [
      QueryPlan(reason="Asks who maintains a named module, so look up its experts and contributors.", type="structural", component="api")),
     ("Who has changed the cache component since June?",
      QueryPlan(reason="Asks who changed a named component in a period, so look up its contributors then.", type="structural", component="cache", time_range="since June")),
+    # Jira issues
+    ("What is SCRUM-52 about?",
+     QueryPlan(reason="Asks about one issue by its key, which the issue search finds.", type="topical", topic_text="SCRUM-52")),
+    ("What did we decide about payment retries?",
+     QueryPlan(reason="Asks about a subject that issues and commits both explain, so search their descriptions.", type="topical", topic_text="payment retries")),
+    ("Which SCRUM issues are still open?",
+     QueryPlan(reason="Asks which issues are not done, which takes filtering their status, so write a query.", type="query")),
+    ("Who is assigned to the most SCRUM issues?",
+     QueryPlan(reason="Asks for a ranking of assignees across issues, so write a query.", type="query")),
+    ("What was accomplished in sprint 0 and who did what?",
+     QueryPlan(reason="Asks about one sprint's contents and its people, which takes reading the sprint in the graph, so write a query.", type="query")),
+    ("Do you know anything about the sprints or issues on the SCRUM board?",
+     QueryPlan(reason="Asks what a Jira project holds, which takes listing its sprints and issues, so write a query.", type="query")),
     # query
     ("Which components does only one person understand?",
      QueryPlan(reason="Asks which components have just one expert, which takes counting across the graph, so write a query.", type="query")),

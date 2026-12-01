@@ -160,7 +160,7 @@ def _text(content: Any) -> str:
 
 
 def stream_question(question: str, llm: BaseChatModel | None = None, *,
-                    history: Sequence[Turn] = ()) -> Iterator[dict[str, Any]]:
+                    history: Sequence[Turn] = (), scope=None) -> Iterator[dict[str, Any]]:
     """Answer `question`, yielding a step event as each pipeline step finishes, then a done event.
 
     `history` is the chat before this question, as for answer_question(). Without it, the
@@ -174,7 +174,7 @@ def stream_question(question: str, llm: BaseChatModel | None = None, *,
 
     state: PipelineState = {"question": question, "history": list(history)}
     started = last = time.perf_counter()
-    for mode, data in build_pipeline(llm).stream(dict(state), stream_mode=["updates", "messages"]):
+    for mode, data in build_pipeline(llm, scope).stream(dict(state), stream_mode=["updates", "messages"]):
         if mode == "messages":
             message, meta = data
             text = _text(message.content)

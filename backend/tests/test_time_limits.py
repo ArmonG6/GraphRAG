@@ -65,7 +65,7 @@ def test_nothing_in_the_period_falls_back_to_the_latest_earlier_matches():
     update = retrieve_topical(_topical("cache", "in July 2026"), today=TODAY)
     assert update["commit_hits"] == [] and update["pr_hits"] == []
     assert _shas(update["earlier_commit_hits"]) == ["097f9ba", "270f7ff", "fc8091d"]  # latest first
-    dated, prs, fallback = update["tool_calls"][:3]
+    dated, prs, _issues, fallback = update["tool_calls"][:4]
     assert dated.inputs["until"] == date(2026, 8, 1) and "since" not in fallback.inputs
     assert fallback.reason == ('Nothing from 2026-07-01 to 2026-07-31 matched "cache", so find the latest '
                                "matching work from any time.")
@@ -89,7 +89,8 @@ def test_nothing_at_any_time_gives_nothing():
     assert update["commit_hits"] == [] and update["experts"] == []
     assert "earlier_commit_hits" not in update
     assert [call.tool for call in update["tool_calls"]] == [
-        "search_commits_by_topic", "search_prs_by_topic", "search_commits_by_topic"]  # the fallback was tried
+        "search_commits_by_topic", "search_prs_by_topic", "search_issues_by_topic",
+        "search_commits_by_topic"]  # the fallback was tried
 
 
 def test_without_a_time_limit_nothing_changes():

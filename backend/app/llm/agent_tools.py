@@ -18,7 +18,7 @@ from typing import Any, Callable
 from langchain_core.tools import BaseTool, StructuredTool
 
 from app.llm.graph_schema import GRAPH_SCHEMA
-from retrieval import traversal, vector_search
+from retrieval import issues, traversal, vector_search
 from retrieval.cypher_runner import DEFAULT_MAX_ROWS
 from retrieval.cypher_runner import run_cypher as _run_cypher
 
@@ -68,6 +68,13 @@ def _search_prs(topic: str, repo: str | None = None, component: str | None = Non
     return _render(hits, f"No pull requests matched topic {topic!r}.")
 
 
+def _search_issues(topic: str, projects: list[str] | None = None, limit: int = 10,
+                   since: date | None = None, until: date | None = None):
+    hits = issues.search_issues_by_topic(topic, projects=projects, limit=_clamp(limit),
+                                         since=since, until=until)
+    return _render(hits, f"No Jira issues matched topic {topic!r}.")
+
+
 def _experts(component: str, limit: int = 5):
     rows = traversal.get_experts_for_component(component, limit=_clamp(limit))
     return _render(rows, f"No experts found; component {component!r} may not exist.")
@@ -103,6 +110,7 @@ Args:
 
 search_commits_by_topic = _tool(vector_search.search_commits_by_topic, _search_commits)
 search_prs_by_topic = _tool(vector_search.search_prs_by_topic, _search_prs)
+search_issues_by_topic = _tool(issues.search_issues_by_topic, _search_issues)
 get_experts_for_component = _tool(traversal.get_experts_for_component, _experts)
 get_component_contributors = _tool(traversal.get_component_contributors, _contributors)
 get_contributor_activity = _tool(traversal.get_contributor_activity, _activity)
@@ -111,6 +119,7 @@ run_cypher = _tool(_run_cypher, _cypher, description=RUN_CYPHER_DESCRIPTION)
 ALL_TOOLS: list[BaseTool] = [
     search_commits_by_topic,
     search_prs_by_topic,
+    search_issues_by_topic,
     get_experts_for_component,
     get_component_contributors,
     get_contributor_activity,

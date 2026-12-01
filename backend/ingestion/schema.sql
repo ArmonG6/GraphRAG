@@ -7,6 +7,9 @@
 -- Run with
 -- psql -h localhost -U postgres -d rag_db
 --
+-- GitHub tables live in 'public'. The Jira tables live in the 'jira' schema
+-- (jira_schema.sql). Loading one does not touch the other; see setup_db.py.
+--
 -- GRAPH MODEL
 --   Nodes
 --     users -> (:User)   repositories -> (:Repository)
@@ -36,8 +39,13 @@
 
 BEGIN;
 
+-- Pin to public so these tables never land in the jira schema.
+SET LOCAL search_path TO public;
+
 -- Will need to be modified to not drop tables after testing is complete
 
+-- The Jira-GitHub join view depends on these tables; setup_db.py --source both recreates it.
+DROP VIEW IF EXISTS jira.user_github_commits;
 DROP TABLE IF EXISTS pull_request_comments;
 DROP TABLE IF EXISTS pull_request_reviews;
 DROP TABLE IF EXISTS pull_request_commits;

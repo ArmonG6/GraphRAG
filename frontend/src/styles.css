@@ -369,6 +369,16 @@ textarea {
   color: var(--text-muted);
 }
 
+/* "Repositories" and "Jira projects" above their rows in the picker. */
+.repo-group {
+  margin: 10px 6px 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .repo-empty {
   margin: 12px;
   font-size: 13px;
@@ -1527,9 +1537,11 @@ body.resizing {
   stroke-linejoin: round;
 }
 
-.chip-commit {
+.chip-commit,
+.chip-issue {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
 
 /* Icon-only chips; component chips show their name too, so they keep the normal padding. */
 .chip-contributor,

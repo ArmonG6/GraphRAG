@@ -132,7 +132,7 @@ def test_component_names_are_matched_in_the_question_s_repository(monkeypatch):
 
     asked = []
     monkeypatch.setattr(traversal, "resolve_component_key",
-                        lambda component, repo=None: asked.append((component, repo)) or CACHE)
+                        lambda component, repo=None, repos=None: asked.append((component, repo)) or CACHE)
     retrieve_structural(QueryPlan(type="structural", component="cache", repo="acme/shop"))
     retrieve_topical(QueryPlan(type="topical", topic_text="caching", component="cache", repo="acme/shop"))
     # every match of the question's own name carries its repository (lookups then use the full key)

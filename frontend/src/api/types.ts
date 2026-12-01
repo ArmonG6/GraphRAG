@@ -1,7 +1,7 @@
 // Mirrors backend/app/llm/context.py. Keep the two in sync: if a field changes
 // there, change it here.
 
-export type CitationKind = "contributor" | "commit" | "pr" | "component" | "file" | "row";
+export type CitationKind = "contributor" | "commit" | "pr" | "component" | "file" | "issue" | "row";
 
 export type NodeKind = "topic" | "contributor" | "commit" | "pr" | "component" | "file";
 
@@ -15,6 +15,14 @@ export type EdgeType =
   | "TOUCHES" // Commit/PR -> Component
   | "EXPERT_IN" // Contributor -> Component                        {score, ...}
   | "CONTRIBUTED_TO"; // Contributor -> Component, unranked activity {commit_count, review_count}
+
+/** The sources a question may be answered from (backend/app/api.py Selection). */
+export interface ChatSelection {
+  /** Repositories, "owner/name". */
+  repos: string[];
+  /** Jira projects, "<site>/<PROJECTKEY>", e.g. "acme.atlassian.net/SCRUM". */
+  jira_projects: string[];
+}
 
 /** What a tag like [Commit1] really points to. */
 export interface Citation {
@@ -47,16 +55,12 @@ export interface ChatTurn {
   content: string;
 }
 
-// The HTTP API does not exist yet. This request/response shape is our proposal;
-// agree it with the backend team before they build POST /chat.
-
 export interface ChatRequest {
   question: string;
   /** Earlier turns, oldest first, for follow-up questions. */
   history?: ChatTurn[];
-  /** The repository picked in the header ("owner/name"); null or missing for all repositories.
-   *  Proposal: the backend ignores it for now, and finds the repository in the question instead. */
-  repo?: string | null;
+  /** The sources picked in the header. Missing or empty means every source. */
+  selection?: ChatSelection;
 }
 
 export interface ChatResponse {
