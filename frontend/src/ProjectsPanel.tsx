@@ -35,6 +35,8 @@ export default function ProjectsPanel({
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
+  // On by default: without summaries and embeddings, "what changed about X" finds nothing.
+  const [repoEnrich, setRepoEnrich] = useState(true);
   // A board can be added before it is ingested: its id is the number in the board's URL.
   const [boardSite, setBoardSite] = useState("");
   const [boardId, setBoardId] = useState("");
@@ -269,7 +271,7 @@ export default function ProjectsPanel({
                       const url = repoUrl.trim();
                       if (!url) return;
                       setRepoUrl("");
-                      void run(() => addRepository(project.id, url));
+                      void run(() => addRepository(project.id, url, repoEnrich));
                     }}
                   >
                     <input
@@ -280,6 +282,15 @@ export default function ProjectsPanel({
                       autoComplete="off"
                       spellCheck={false}
                     />
+                    <label className="field-hint">
+                      <input
+                        type="checkbox"
+                        checked={repoEnrich}
+                        onChange={(event) => setRepoEnrich(event.target.checked)}
+                        aria-label="Summarise commits and pull requests with an LLM"
+                      />{" "}
+                      summarise (needed for topic questions; costs a little, slower)
+                    </label>
                     <button type="submit" className="button-secondary" disabled={busy || !repoUrl.trim()}>
                       Add and ingest
                     </button>

@@ -104,9 +104,13 @@ export function deleteProject(id: number): Promise<void> {
   return call<void>(`/projects/${id}`, { method: "DELETE" });
 }
 
-/** Add a repository by link. The backend normalises it and starts ingesting if needed. */
-export function addRepository(projectId: number, url: string): Promise<Project> {
-  return call<Project>(`/projects/${projectId}/repositories`, {
+/**
+ * Add a repository by link. The backend normalises it and starts ingesting if needed.
+ * `enrich` also writes an LLM summary per commit/PR and embeds them (topic search needs
+ * that); it costs one model call per item, so a quick look can turn it off.
+ */
+export function addRepository(projectId: number, url: string, enrich = true): Promise<Project> {
+  return call<Project>(`/projects/${projectId}/repositories?enrich=${enrich}`, {
     method: "POST",
     body: JSON.stringify({ url }),
   });

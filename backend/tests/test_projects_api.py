@@ -127,14 +127,27 @@ def test_adding_a_repository_by_link_starts_its_ingestion(client, monkeypatch):
     monkeypatch.setattr(projects_store, "add_repository",
                         lambda cur, pid, full_name: linked.append((pid, full_name)))
     monkeypatch.setattr(projects_api.ingestions, "start",
-                        lambda source_id, kind, target: started.append((source_id, kind, target)))
+                        lambda source_id, kind, target, enrich=True: started.append((kind, target, enrich)))
 
     res = client.post("/projects/1/repositories",
                       json={"url": "https://github.com/ArmonG6/GraphRAG"})
 
     assert res.status_code == 201
     assert linked == [(1, "ArmonG6/GraphRAG")]        # the URL is normalised
-    assert started == [(7, "github", "ArmonG6/GraphRAG")]
+    # Summaries and embeddings are what topic search needs, so they are the default.
+    assert started == [("github", "ArmonG6/GraphRAG", True)]
+
+
+def test_enriching_can_be_skipped_for_a_quick_look(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, enrich=True: started.append(enrich))
+
+    client.post("/projects/1/repositories?enrich=false", json={"url": "acme/shop"})
+
+    assert started == [False]
 
 
 def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):

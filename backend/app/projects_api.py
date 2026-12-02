@@ -234,13 +234,17 @@ def delete_project(project_id: int) -> None:
 
 
 @router.post("/{project_id}/repositories", response_model=Project, status_code=201)
-def add_repository(project_id: int, request: RepositoryAdd) -> Project:
+def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True) -> Project:
     """
     Put a repository in a project and start ingesting it.
 
     The link is the name, so it works before the repository exists in the database. The run
     is the same one the sources screen starts; poll GET /projects (or /ingest) and the
     repository's `ingested`, `last_synced_at` and `last_error` say how it went.
+
+    `enrich=true` (the default) also writes an LLM summary per commit and pull request and
+    embeds them, which is what topic search needs — at the cost of one model call per item.
+    Pass `enrich=false` for a quick look at a repository you do not intend to ask about.
     """
     from ingestion import sources
 
@@ -263,7 +267,7 @@ def add_repository(project_id: int, request: RepositoryAdd) -> Project:
         )
         source_id = cur.fetchone()[0]
         try:
-            ingestions.start(source_id, "github", full_name)
+            ingestions.start(source_id, "github", full_name, enrich=enrich)
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)
