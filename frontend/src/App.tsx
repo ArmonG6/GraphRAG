@@ -45,6 +45,7 @@ import AssistantMessage, { LiveAnswer } from "./AssistantMessage";
 import Icon from "./Icon";
 import IngestionProgress from "./IngestionProgress";
 import { LiveProgress } from "./Progress";
+import ProjectsPanel from "./ProjectsPanel";
 import RepoPicker, { type PickSource } from "./RepoPicker";
 import Sidebar from "./Sidebar";
 
@@ -139,6 +140,8 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // What new questions are about. Empty means every source.
   const [selection, setSelection] = useState<Selection>(loadSelection);
   const [addingRepo, setAddingRepo] = useState(false);
+  // The projects workspace screen (a separate, self-contained panel).
+  const [projectsOpen, setProjectsOpen] = useState(false);
   // The repository whose ingestion card is showing, if any.
   const [progressFor, setProgressFor] = useState<string | null>(null);
   const lastStatus = useRef(new Map<string, RepoStatus>(repos.map((r) => [r.fullName, r.status])));
@@ -677,6 +680,14 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
             onAdd={() => setAddingRepo(true)}
             onShowProgress={setProgressFor}
           />
+          <button
+            className="icon-button"
+            onClick={() => setProjectsOpen(true)}
+            aria-label="Projects"
+            title="Projects: workspaces of repositories and Jira boards"
+          >
+            <Icon name="projects" />
+          </button>
           {!sidebarOpen && (
             <button className="new-chat" onClick={startNewChat} disabled={!active}>
               <span aria-hidden>+</span> New chat
@@ -789,6 +800,8 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
           </button>
         </div>
       )}
+
+      {projectsOpen && <ProjectsPanel session={session} onClose={() => setProjectsOpen(false)} />}
 
       {addingRepo && (
         <AddRepoDialog

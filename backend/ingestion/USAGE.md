@@ -281,7 +281,8 @@ resolving again as soon as the data is back. Repository ids come from GitHub and
 between ingests.
 
 `python setup_db.py --source github|both` applies `projects.sql` after the schema; `--source jira`
-does not, because a project needs the GitHub tables.
+does not, because a project needs the GitHub tables. The API, the UI and the layers that can be
+replaced on their own are described in [`docs/projects.md`](../../docs/projects.md).
 
 ## Several repositories and projects at once
 

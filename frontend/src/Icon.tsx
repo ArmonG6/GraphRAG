@@ -42,6 +42,15 @@ const ICONS = {
   ),
   repo: <path d="M3.5 13V3.25a1.5 1.5 0 0 1 1.5-1.5h7.25v9.75H5A1.5 1.5 0 0 0 3.5 13Zm0 0a1.5 1.5 0 0 0 1.5 1.25h7.25" />,
   layers: <path d="m8 2.25 6 3.25-6 3.25-6-3.25ZM2 9.25l6 3.25 6-3.25" />,
+  // Projects: a workspace of tiles.
+  projects: (
+    <>
+      <rect x="2.25" y="2.25" width="5" height="5" rx="1" />
+      <rect x="8.75" y="2.25" width="5" height="5" rx="1" />
+      <rect x="2.25" y="8.75" width="5" height="5" rx="1" />
+      <rect x="8.75" y="8.75" width="5" height="5" rx="1" />
+    </>
+  ),
   // A Jira issue: a ticket with a notch on each side.
   ticket: <path d="M3 4.25h10v2.5a1.25 1.25 0 0 0 0 2.5v2.5H3v-2.5a1.25 1.25 0 0 0 0-2.5ZM6.5 4.25v0M6.5 7.5v1M6.5 10.75v0" />,
   sun: (

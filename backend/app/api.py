@@ -29,6 +29,7 @@ from app.llm.evidence import Evidence
 from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.progress import stream_question
 from app.ingest_jobs import JobRunner
+from app.projects_api import router as projects_router
 from app.llm.prompts.followup_rewriter import Turn
 
 log = logging.getLogger(__name__)
@@ -108,6 +109,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="GraphRAG expertise API", lifespan=lifespan)
+app.include_router(projects_router)
 # GET for the sources list, POST for a question, PATCH for selecting a source.
 app.add_middleware(
     CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH"],
