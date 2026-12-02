@@ -151,15 +151,28 @@ def _run(call):
         conn.close()
 
 
+def _with_jobs(project: Project) -> Project:
+    """
+    Attach the ingestion job that is running right now, if any, to each repository and board.
+
+    `ingested` means the last run finished; a re-run has started but the rows still say
+    "ingested", so without this the panel would look idle while work is happening.
+    """
+    for item in [*project.repositories, *project.boards]:
+        job = ingestions.get(item["source_id"]) if item.get("source_id") else None
+        item["job_status"] = job.status if job else None
+    return project
+
+
 def _projects(cur, owner=None):
-    return [Project(**row) for row in projects_store.list_projects(cur, owner_email=owner)]
+    return [_with_jobs(Project(**row)) for row in projects_store.list_projects(cur, owner_email=owner)]
 
 
 def _project(cur, project_id):
     row = projects_store.get_project(cur, project_id)
     if row is None:
         raise HTTPException(status_code=404, detail=f"No project with id {project_id}.")
-    return Project(**row)
+    return _with_jobs(Project(**row))
 
 
 @router.get("", response_model=list[Project])

@@ -44,8 +44,8 @@ export default function ProjectsPanel({
   const ingesting =
     projects?.some(
       (project) =>
-        project.repositories.some((repo) => !repo.ingested && !repo.last_error) ||
-        project.boards.some((board) => board.project_key !== null && !board.ingested && !board.last_error),
+        project.repositories.some(pending) ||
+        project.boards.some((board) => board.project_key !== null && pending(board)),
     ) ?? false;
 
   useEffect(() => {
@@ -108,20 +108,33 @@ export default function ProjectsPanel({
     return (available?.repositories ?? []).filter((repo) => !taken.has(repo.full_name));
   }
 
+  type Linked = {
+    ingested: boolean;
+    last_error: string | null;
+    last_synced_at: string | null;
+    job_status?: string | null;
+  };
+
+  /** True while that item's ingestion is running, first time or a re-run. */
+  function running(item: Linked): boolean {
+    return item.job_status === "running" || item.job_status === "queued";
+  }
+
   /** "ingested", "ingesting…", "FAILED" or "MISSING" for a repository or a board. */
-  function stateOf(item: { ingested: boolean; last_error: string | null }): string {
+  function stateOf(item: Linked): string {
+    if (running(item)) return "ingesting…";
     if (item.last_error) return "FAILED";
     return item.ingested ? "ingested" : "ingesting…";
   }
 
-  function stateTitle(item: { last_error: string | null; last_synced_at: string | null }): string {
+  function stateTitle(item: Linked): string {
     if (item.last_error) return item.last_error;
     return item.last_synced_at ? `synced ${item.last_synced_at}` : "not finished yet";
   }
 
-  /** Anything whose ingestion has neither finished nor failed: poll while there is one. */
-  function pending(item: { ingested: boolean; last_error: string | null }): boolean {
-    return !item.ingested && !item.last_error;
+  /** Poll while anything is running, or has neither finished nor failed. */
+  function pending(item: Linked): boolean {
+    return running(item) || (!item.ingested && !item.last_error);
   }
 
   /** The boards not already in this project ("site|id" is how a board is identified). */
@@ -146,8 +159,9 @@ export default function ProjectsPanel({
       <div>
         <h2 id="projects-title">Projects</h2>
         <p className="add-repo-intro">
-          A project is a workspace you own: it holds repositories and Jira boards. It is only a
-          view of what has been ingested — nothing here starts an ingestion.
+          A project is a workspace you own: it holds repositories and Jira boards, and a
+          conversation is answered from what its project holds. Adding a repository or a board
+          starts ingesting it; each row shows ingested, ingesting…, FAILED or MISSING.
         </p>
 
         <form onSubmit={submit} noValidate>
@@ -323,12 +337,17 @@ export default function ProjectsPanel({
                       autoComplete="off"
                       spellCheck={false}
                     />
-                    <button type="submit" className="button-secondary" disabled={busy || !boardSite.trim() || !boardId.trim()}>
+                    <button
+                      type="submit"
+                      className="button-secondary"
+                      disabled={busy || !boardSite.trim() || !boardId.trim() || !boardKey.trim()}
+                    >
                       Add board
                     </button>
                     <span className="field-hint">
-                      The board id is the number in the board URL (…/boards/1). The project key is
-                      optional: with it, questions about this project cover that Jira project now.
+                      The board id is the number in the board URL (…/boards/1); the key is the Jira
+                      project (SCRUM). The key is checked before anything is stored, and adding the
+                      board ingests that project.
                     </span>
                   </form>
                   {freeBoards(project).length > 0 && (
@@ -341,7 +360,7 @@ export default function ProjectsPanel({
                         if (site && id) void run(() => addBoard(project.id, site, Number(id)));
                       }}
                     >
-                      <option value="">Add Jira board…</option>
+                      <option value="">Add an ingested board…</option>
                       {freeBoards(project).map((board) => (
                         <option key={`${board.site}|${board.board_jira_id}`} value={`${board.site}|${board.board_jira_id}`}>
                           {board.name} · {board.site}

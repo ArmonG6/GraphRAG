@@ -63,7 +63,10 @@ def test_listing_projects_returns_what_the_store_gave(client, monkeypatch):
     assert res.status_code == 200
     body = res.json()
     assert body[0]["slug"] == "contrib"
-    assert body[0]["repositories"] == [{"id": 10, "full_name": "ArmonG6/GraphRAG"}]
+    # each repository carries the live job, so a re-ingest is visible while it runs
+    assert body[0]["repositories"] == [
+        {"id": 10, "full_name": "ArmonG6/GraphRAG", "job_status": None},
+    ]
     assert body[0]["boards"][0]["name"] == "SCRUM board"
 
 

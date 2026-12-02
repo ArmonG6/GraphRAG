@@ -24,6 +24,7 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
                     -- early, while the graph projection and expertise are still to come.
                     'ingested', s.last_synced_at IS NOT NULL,
                     'linked', r.id IS NOT NULL,
+                    'source_id', s.id,
                     'last_synced_at', s.last_synced_at,
                     'last_error', s.last_error))
                 FILTER (WHERE pr.full_name IS NOT NULL), '[]') AS repositories,
@@ -33,6 +34,7 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
                     'project_key', coalesce({board_key}, pb.jira_project_key),
                     -- "ingested" means its Jira project's ingestion finished, like a repository.
                     'ingested', js.last_synced_at IS NOT NULL,
+                    'source_id', js.id,
                     'last_synced_at', js.last_synced_at,
                     'last_error', js.last_error))
                 FILTER (WHERE pb.board_jira_id IS NOT NULL), '[]') AS boards

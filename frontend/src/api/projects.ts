@@ -13,6 +13,8 @@ export interface ProjectRepository {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
+  /** The ingestion running right now, if one is ("queued" | "running"). */
+  job_status?: string | null;
 }
 
 export interface ProjectBoard {
@@ -27,6 +29,8 @@ export interface ProjectBoard {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
+  /** The ingestion running right now, if one is ("queued" | "running"). */
+  job_status?: string | null;
 }
 
 export interface Project {
