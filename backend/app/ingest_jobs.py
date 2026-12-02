@@ -170,8 +170,12 @@ class JobRunner:
                 result = self._run(step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=env)
                 for line in (result.stdout or "").splitlines():
                     job.add_line(line)
+                    if line.strip():
+                        print(f"[{job.target}] {line}", flush=True)  # the API terminal sees it too
                 for line in (result.stderr or "").splitlines():
                     job.add_line(line)
+                    if line.strip():
+                        print(f"[{job.target}] {line}", flush=True)
                 if result.returncode != 0:
                     job.status = FAILED
                     job.error = _last_error(result.stderr or result.stdout) or \
