@@ -31,6 +31,9 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
+  const [repoUrl, setRepoUrl] = useState("");
+  // While any repository is still being ingested, the panel asks again so the state settles.
+  const ingesting = projects?.some((project) => project.repositories.some((repo) => !repo.ingested)) ?? false;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -50,6 +53,12 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!ingesting) return;
+    const timer = setInterval(() => void refresh(), 4000);
+    return () => clearInterval(timer);
+  }, [ingesting, refresh]);
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -80,10 +89,17 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
     });
   }
 
-  /** The repositories not already in this project. */
+  /** The ingested repositories not already in this project. */
   function freeRepositories(project: Project) {
-    const taken = new Set(project.repositories.map((r) => r.id));
-    return (available?.repositories ?? []).filter((r) => !taken.has(r.id));
+    const taken = new Set(project.repositories.map((repo) => repo.full_name));
+    return (available?.repositories ?? []).filter((repo) => !taken.has(repo.full_name));
+  }
+
+  /** "ingested", "ingesting…" or "failed", for a linked repository. */
+  function repoState(repo: Project["repositories"][number]): string {
+    if (repo.ingested) return repo.last_error ? `synced, last run failed: ${repo.last_error}` : "ingested";
+    if (repo.last_error) return `failed: ${repo.last_error}`;
+    return "ingesting…";
   }
 
   /** The boards not already in this project ("site|id" is how a board is identified). */
@@ -181,35 +197,38 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                   <span className="field-hint">Repositories:</span>{" "}
                   {project.repositories.length === 0 && <span className="field-hint">none</span>}
                   {project.repositories.map((repo) => (
-                    <span key={repo.id} className="chip">
-                      {repo.full_name}
+                    <span key={repo.full_name} className="chip" title={repoState(repo)}>
+                      {repo.full_name} · {repoState(repo)}
                       <button
                         type="button"
-                        onClick={() => void run(() => removeRepository(project.id, repo.id))}
+                        onClick={() => void run(() => removeRepository(project.id, repo.full_name))}
                         aria-label={`Remove ${repo.full_name}`}
                       >
                         ×
                       </button>
                     </span>
                   ))}
-                  {freeRepositories(project).length > 0 && (
-                    <select
-                      aria-label={`Add a repository to ${project.name}`}
-                      defaultValue=""
-                      disabled={busy}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        if (value) void run(() => addRepository(project.id, value));
-                      }}
-                    >
-                      <option value="">Add repository…</option>
-                      {freeRepositories(project).map((repo) => (
-                        <option key={repo.id} value={repo.full_name}>
-                          {repo.full_name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const url = repoUrl.trim();
+                      if (!url) return;
+                      setRepoUrl("");
+                      void run(() => addRepository(project.id, url));
+                    }}
+                  >
+                    <input
+                      value={repoUrl}
+                      onChange={(event) => setRepoUrl(event.target.value)}
+                      placeholder="https://github.com/owner/name"
+                      aria-label={`Add a repository to ${project.name} by link`}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <button type="submit" className="button-secondary" disabled={busy || !repoUrl.trim()}>
+                      Add and ingest
+                    </button>
+                  </form>
                 </div>
 
                 <div className="projects-contents">

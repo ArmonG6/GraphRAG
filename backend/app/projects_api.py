@@ -11,8 +11,9 @@ the UI, which only sees the JSON below.
     GET    /projects/{id}
     PATCH  /projects/{id}                  {name?, description?}
     DELETE /projects/{id}                  the project and its links, not the data
-    POST   /projects/{id}/repositories     {full_name}      the repo must be ingested
-    DELETE /projects/{id}/repositories/{repository_id}
+    POST   /projects/{id}/repositories     {url}   a GitHub link or owner/name: it is linked
+                                                  and, if not ingested yet, the ingestion starts
+    DELETE /projects/{id}/repositories?full_name=owner/name
     POST   /projects/{id}/boards           {site, board_jira_id}    need not be ingested yet
     DELETE /projects/{id}/boards/{site}/{board_jira_id}
     GET    /projects/available-sources     what can be added: repos and ingested boards
@@ -24,6 +25,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import projects_store
+from app.jobs import ingestions
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -61,7 +63,7 @@ class ProjectUpdate(BaseModel):
 
 
 class RepositoryAdd(BaseModel):
-    full_name: str = Field(description='"owner/name", which must already be ingested.')
+    url: str = Field(description='A GitHub link or "owner/name". Ingestion starts if needed.')
 
 
 class BoardAdd(BaseModel):
@@ -154,23 +156,48 @@ def delete_project(project_id: int) -> None:
 
 @router.post("/{project_id}/repositories", response_model=Project, status_code=201)
 def add_repository(project_id: int, request: RepositoryAdd) -> Project:
-    """Add an ingested repository to a project. Un-ingested names are refused, with the name."""
+    """
+    Put a repository in a project and start ingesting it.
+
+    The link is the name, so it works before the repository exists in the database. The run
+    is the same one the sources screen starts; poll GET /projects (or /ingest) and the
+    repository's `ingested`, `last_synced_at` and `last_error` say how it went.
+    """
+    from ingestion import sources
+
     def add(cur):
         _project(cur, project_id)
         try:
-            projects_store.add_repository(cur, project_id, request.full_name)
-        except projects_store.ProjectError as error:
+            full_name = sources.github_id(request.url)
+        except sources.SourceConfigError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        projects_store.add_repository(cur, project_id, full_name)
+        # Register the source and start filling it; a link is a request for the data.
+        cur.execute(
+            """
+            INSERT INTO sources (kind, external_id, label)
+            VALUES ('github', %s, %s)
+            ON CONFLICT (kind, external_id) DO UPDATE SET label = EXCLUDED.label
+            RETURNING id
+            """,
+            (full_name, full_name),
+        )
+        source_id = cur.fetchone()[0]
+        try:
+            ingestions.start(source_id, "github", full_name)
+        except ValueError:
+            pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)
 
     return _run(add)
 
 
-@router.delete("/{project_id}/repositories/{repository_id}", response_model=Project)
-def remove_repository(project_id: int, repository_id: int) -> Project:
+@router.delete("/{project_id}/repositories", response_model=Project)
+def remove_repository(project_id: int, full_name: str) -> Project:
+    """Unlink a repository. Its ingested data is left alone."""
     def remove(cur):
         _project(cur, project_id)
-        projects_store.remove_repository(cur, project_id, repository_id)
+        projects_store.remove_repository(cur, project_id, full_name)
         return _project(cur, project_id)
 
     return _run(remove)

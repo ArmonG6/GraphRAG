@@ -33,6 +33,13 @@ def test_the_projects_file_never_drops_anything():
     assert "CREATE TABLE IF NOT EXISTS" in text
 
 
+def test_a_repository_is_linked_by_name_so_it_can_be_added_before_ingestion():
+    """repositories.id only exists after an ingest; the link has to work before that."""
+    text = PROJECTS.read_text(encoding="utf-8")
+    assert "full_name  TEXT NOT NULL" in text
+    assert "repository_id" not in text
+
+
 def test_a_project_belongs_to_one_user():
     text = PROJECTS.read_text(encoding="utf-8")
     assert "owner_email TEXT NOT NULL" in text
@@ -44,7 +51,7 @@ def test_projects_link_any_number_of_repositories_and_boards():
     assert "CREATE TABLE IF NOT EXISTS project_repositories" in text
     assert "CREATE TABLE IF NOT EXISTS project_jira_boards" in text
     # many-to-many in both directions: a repository and a board can be in several projects
-    assert "PRIMARY KEY (project_id, repository_id)" in text
+    assert "PRIMARY KEY (project_id, full_name)" in text
     assert "PRIMARY KEY (project_id, site, board_jira_id)" in text
 
 
@@ -79,3 +86,15 @@ def test_boards_resolve_into_a_view_that_tolerates_a_missing_board():
     # LEFT JOIN: a board that was never ingested keeps its row in the project
     assert "LEFT JOIN jira.boards" in text
     assert "b.site = pb.site" in text and "b.jira_id = pb.board_jira_id" in text
+
+
+def test_a_project_reports_ingestion_when_it_has_finished():
+    """
+    The repository row exists early; the graph projection and expertise follow. A project must
+    not call a repository "ingested" while those are still running.
+    """
+    from app import projects_store
+
+    source = __import__("inspect").getsource(projects_store)
+    assert "'ingested', s.last_synced_at IS NOT NULL" in source
+    assert "'ingested', r.id IS NOT NULL" not in source

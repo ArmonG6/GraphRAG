@@ -5,8 +5,14 @@
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
 export interface ProjectRepository {
-  id: number;
+  /** "owner/name". The link is the name, so it exists before the repository is ingested. */
   full_name: string;
+  /** True once the repository row exists in the database. */
+  ingested: boolean;
+  /** When the last ingestion finished, if one has. */
+  last_synced_at: string | null;
+  /** Why the last ingestion failed, if it did. */
+  last_error: string | null;
 }
 
 export interface ProjectBoard {
@@ -33,7 +39,7 @@ export interface Project {
 }
 
 export interface AvailableSources {
-  repositories: ProjectRepository[];
+  repositories: { id: number; full_name: string }[];
   boards: { site: string; board_jira_id: number; name: string; project_key: string | null }[];
 }
 
@@ -47,7 +53,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
   } catch {
-    throw new ProjectsError("The backend is not reachable.");
+    // A CORS refusal looks like a network failure to the browser, so name the URL and the
+    // likely cause instead of the unhelpful "not reachable".
+    throw new ProjectsError(
+      `Could not reach the API at ${API_URL}. Is it running, and does it allow this page's ` +
+        `origin (CORS_ORIGINS)?`,
+    );
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { detail?: string } | null;
@@ -75,15 +86,19 @@ export function deleteProject(id: number): Promise<void> {
   return call<void>(`/projects/${id}`, { method: "DELETE" });
 }
 
-export function addRepository(projectId: number, fullName: string): Promise<Project> {
+/** Add a repository by link. The backend normalises it and starts ingesting if needed. */
+export function addRepository(projectId: number, url: string): Promise<Project> {
   return call<Project>(`/projects/${projectId}/repositories`, {
     method: "POST",
-    body: JSON.stringify({ full_name: fullName }),
+    body: JSON.stringify({ url }),
   });
 }
 
-export function removeRepository(projectId: number, repositoryId: number): Promise<Project> {
-  return call<Project>(`/projects/${projectId}/repositories/${repositoryId}`, { method: "DELETE" });
+export function removeRepository(projectId: number, fullName: string): Promise<Project> {
+  return call<Project>(
+    `/projects/${projectId}/repositories?full_name=${encodeURIComponent(fullName)}`,
+    { method: "DELETE" },
+  );
 }
 
 export function addBoard(projectId: number, site: string, boardJiraId: number): Promise<Project> {

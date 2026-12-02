@@ -28,7 +28,7 @@ from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
 from app.llm.llm_provider import FakeChatModel, get_chat_model
 from app.llm.progress import stream_question
-from app.ingest_jobs import JobRunner
+from app.jobs import ingestions
 from app.projects_api import router as projects_router
 from app.llm.prompts.followup_rewriter import Turn
 
@@ -63,6 +63,11 @@ class ChatRequest(BaseModel):
     selection: Selection | None = Field(
         default=None,
         description="Sources selected in the app. Without it the answer may use everything in the graph.",
+    )
+    project: int | None = Field(
+        default=None,
+        description="A project (projects.sql) to answer from: its repositories and Jira boards. "
+                    "Outranks `selection`.",
     )
 
 
@@ -110,10 +115,12 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="GraphRAG expertise API", lifespan=lifespan)
 app.include_router(projects_router)
-# GET for the sources list, POST for a question, PATCH for selecting a source.
+# Every method the UI uses: GET for the lists, POST for a question or an ingestion, PATCH for
+# selecting a source, DELETE for removing a source or unlinking a repository from a project.
+# A missing method here fails at the browser's preflight, which surfaces as "unreachable".
 app.add_middleware(
-    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Content-Type"],
+    CORSMiddleware, allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
 )
 
 
@@ -181,8 +188,7 @@ class JobsResponse(BaseModel):
 UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
                "python setup_db.py --source both in backend/ingestion.")
 
-# One runner per API process. Jobs live in memory: see app/ingest_jobs.py.
-ingestions = JobRunner()
+# ingestions: the one runner for this process; see app/jobs.py.
 
 
 def _registry():
@@ -305,7 +311,7 @@ def chat(request: ChatRequest) -> ChatResponse:
     try:
         history = [Turn(turn.role, turn.content) for turn in request.history]
         state = answer_question(request.question, chat_model(), history=history,
-                                scope=to_scope(request.selection))
+                                scope=to_scope(request.selection, request.project))
     except HTTPException:
         raise  # no model configured: 503, not "the answer could not be generated"
     except Exception:
@@ -314,8 +320,27 @@ def chat(request: ChatRequest) -> ChatResponse:
     return to_response(state)
 
 
-def to_scope(selection: Selection | None):
-    """The request's selection as the pipeline's Scope; None (everything) when it is absent or empty."""
+def project_scope(project_id: int):
+    """A project's repositories and Jira projects, as the retrieval Scope, or None if unknown."""
+    from app import projects_store
+    from retrieval.scope import Scope
+
+    conn = _registry()[0]
+    try:
+        with conn, conn.cursor() as cur:
+            resolved = projects_store.project_scope(cur, project_id)
+    finally:
+        conn.close()
+    if resolved is None:
+        raise HTTPException(status_code=404, detail=f"No project with id {project_id}.")
+    scope = Scope.from_selection(resolved["repos"], resolved["jira_projects"])
+    return None if scope.is_everything else scope
+
+
+def to_scope(selection: Selection | None, project_id: int | None = None):
+    """The request's scope: its project if it named one, else its selection, else everything."""
+    if project_id is not None:
+        return project_scope(project_id)
     if selection is None:
         return None
     from retrieval.scope import Scope
@@ -346,7 +371,8 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     """
     history = [Turn(turn.role, turn.content) for turn in request.history]
     chat_model()  # 503 before any of the stream is sent
-    return StreamingResponse(_progress_lines(request.question, history, to_scope(request.selection)),
+    return StreamingResponse(
+        _progress_lines(request.question, history, to_scope(request.selection, request.project)),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

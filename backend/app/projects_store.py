@@ -18,8 +18,15 @@ PROJECTS = """
 SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
        p.created_at, p.updated_at,
        gu.login AS owner_login,
-       coalesce(json_agg(DISTINCT jsonb_build_object('id', r.id, 'full_name', r.full_name))
-                FILTER (WHERE r.id IS NOT NULL), '[]') AS repositories,
+       coalesce(json_agg(DISTINCT jsonb_build_object(
+                    'full_name', pr.full_name,
+                    -- "ingested" means the ingestion *finished*: the repository row appears
+                    -- early, while the graph projection and expertise are still to come.
+                    'ingested', s.last_synced_at IS NOT NULL,
+                    'linked', r.id IS NOT NULL,
+                    'last_synced_at', s.last_synced_at,
+                    'last_error', s.last_error))
+                FILTER (WHERE pr.full_name IS NOT NULL), '[]') AS repositories,
        coalesce(json_agg(DISTINCT jsonb_build_object(
                     'site', pb.site, 'board_jira_id', pb.board_jira_id,
                     'name', {board_name}, 'project_key', {board_key}))
@@ -27,7 +34,8 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
 FROM projects p
 LEFT JOIN users gu ON gu.id = p.owner_id
 LEFT JOIN project_repositories pr ON pr.project_id = p.id
-LEFT JOIN repositories r ON r.id = pr.repository_id
+LEFT JOIN repositories r ON r.full_name = pr.full_name
+LEFT JOIN sources s ON s.kind = 'github' AND s.external_id = pr.full_name
 LEFT JOIN project_jira_boards pb ON pb.project_id = p.id
 {board_join}
 {where}
@@ -138,26 +146,25 @@ def delete_project(cur, project_id):
 
 def add_repository(cur, project_id, full_name):
     """
-    Put a repository in a project, by "owner/name". It has to be ingested: a project links
-    to rows in repositories, not to names.
+    Put a repository in a project, by "owner/name". It does not have to be ingested yet: the
+    name is the link, and the caller starts the ingestion. Returns whether it was new.
     """
-    repository_id = _one(cur, "SELECT id FROM repositories WHERE full_name = %s", [full_name])
-    if repository_id is None:
-        raise ProjectError(f'{full_name} is not ingested yet, so it cannot be added to a project.')
+    if not full_name or "/" not in full_name:
+        raise ProjectError(f"Not a repository: {full_name!r} (expected owner/name).")
     cur.execute(
         """
-        INSERT INTO project_repositories (project_id, repository_id) VALUES (%s, %s)
+        INSERT INTO project_repositories (project_id, full_name) VALUES (%s, %s)
         ON CONFLICT DO NOTHING
         """,
-        (project_id, repository_id[0]),
+        (project_id, full_name),
     )
-    return repository_id[0]
+    return cur.rowcount > 0
 
 
-def remove_repository(cur, project_id, repository_id):
+def remove_repository(cur, project_id, full_name):
     cur.execute(
-        "DELETE FROM project_repositories WHERE project_id = %s AND repository_id = %s",
-        (project_id, repository_id),
+        "DELETE FROM project_repositories WHERE project_id = %s AND lower(full_name) = lower(%s)",
+        (project_id, full_name),
     )
     return cur.rowcount > 0
 
@@ -188,8 +195,36 @@ def remove_board(cur, project_id, site, board_jira_id):
     return cur.rowcount > 0
 
 
+def project_scope(cur, project_id):
+    """
+    What a project means for answering: its repositories, and the Jira projects of its boards.
+
+    A board resolves to a Jira project only once it is ingested (the board carries the link);
+    a board that is not in the graph yet contributes nothing, rather than guessing.
+    """
+    project = get_project(cur, project_id)
+    if project is None:
+        return None
+    repos = [row["full_name"] for row in project["repositories"]]
+    projects = []
+    if _relation_exists(cur, "jira.boards"):
+        cur.execute(
+            """
+            SELECT DISTINCT jp.site || '/' || jp.key AS jira_project
+            FROM project_jira_boards pb
+            JOIN jira.boards b ON b.site = pb.site AND b.jira_id = pb.board_jira_id
+            JOIN jira.projects jp ON jp.uid = b.project_uid
+            WHERE pb.project_id = %s
+            ORDER BY jira_project
+            """,
+            [project_id],
+        )
+        projects = [row[0] for row in cur.fetchall()]
+    return {"repos": repos, "jira_projects": projects}
+
+
 def available_sources(cur):
-    """What a project can be filled with: the ingested repositories, and the ingested boards."""
+    """What can be added to a project: every ingested repository, and every ingested board."""
     cur.execute("SELECT id, full_name FROM repositories ORDER BY full_name")
     repositories = [{"id": row[0], "full_name": row[1]} for row in cur.fetchall()]
     boards = []

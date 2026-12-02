@@ -23,6 +23,8 @@ export interface Chat {
   pinned: boolean;
   /** Set when the chat is deleted. A deleted chat is hidden, and can be restored until it is removed for good. */
   deletedAt: string | null;
+  /** The project the chat asks about (projects.sql). Missing on older saved chats. */
+  project?: number | null;
   /** The sources the chat asks about. Missing on older saved chats: see chatSelection(). */
   selection?: Selection;
   /** The repository the chat asks about ("owner/name"); null for all repositories. Older saved chats
@@ -56,7 +58,8 @@ export function chatTitle(question: string): string {
   return text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 1).trimEnd()}…` : text;
 }
 
-export function newChat(question: string, repo: string | null, selection?: Selection): Chat {
+export function newChat(question: string, repo: string | null, selection?: Selection,
+                       project?: number | null): Chat {
   const at = new Date().toISOString();
   return {
     id: newId(),
@@ -66,6 +69,7 @@ export function newChat(question: string, repo: string | null, selection?: Selec
     messages: [],
     pinned: false,
     deletedAt: null,
+    project,
     selection,
     repo,
   };
@@ -187,4 +191,10 @@ function exampleChats(now = Date.now()): Chat[] {
       ]),
     };
   });
+}
+
+
+/** The project a chat is about, when it was started from one. */
+export function chatProject(chat: Chat): number | null {
+  return chat.project ?? null;
 }

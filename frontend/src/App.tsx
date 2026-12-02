@@ -3,22 +3,9 @@ import {
   type FormEvent, type KeyboardEvent, type UIEvent, type WheelEvent,
 } from "react";
 import { askQuestion } from "./api/client";
-import { chatSelection, loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
-import {
-  STAGES,
-  advanceIngestion,
-  elapsed,
-  formatCount,
-  ingestionPercent,
-  loadRepos,
-  newRepo,
-  retryIngestion,
-  saveRepos,
-  suggestionsFor,
-  timeAgo,
-  type Repo,
-  type RepoStatus,
-} from "./api/repos";
+import { chatProject, chatSelection, loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
+import { listProjects, type Project } from "./api/projects";
+import { formatCount, suggestionsFor } from "./api/repos";
 import {
   fetchJobs,
   fetchSources,
@@ -40,13 +27,11 @@ import {
 import type { ChatTurn, Citation, ProgressStep, ToolCall } from "./api/types";
 import type { Session } from "./api/session";
 import Account from "./Account";
-import AddRepoDialog from "./AddRepoDialog";
 import AssistantMessage, { LiveAnswer } from "./AssistantMessage";
 import Icon from "./Icon";
-import IngestionProgress from "./IngestionProgress";
 import { LiveProgress } from "./Progress";
+import ProjectPicker from "./ProjectPicker";
 import ProjectsPanel from "./ProjectsPanel";
-import RepoPicker, { type PickSource } from "./RepoPicker";
 import Sidebar from "./Sidebar";
 
 // Narrower than this, the chat history opens over the chat instead of beside it.
@@ -57,6 +42,9 @@ const TOAST_MS = 6000;
 
 // How often the simulated ingestion moves on.
 const INGESTION_TICK_MS = 250;
+
+// The project this browser last picked, so a reload keeps the conversation's scope.
+const PROJECT_KEY = "contribution-intelligence.project.v1";
 
 // How often a running ingestion is asked how it is doing.
 const JOB_POLL_MS = 2000;
@@ -89,9 +77,7 @@ const STICK_PX = 40;
 
 // A short message above the composer, with one action.
 type Toast =
-  | { kind: "deleted"; chatId: string; wasOpen: boolean } // Undo restores the chat, and reopens it if it was open
-  | { kind: "ready"; repo: string } // a source finished ingesting: switch to it
-  | { kind: "failed"; text: string }; // an ingestion stopped: say why
+  | { kind: "deleted"; chatId: string; wasOpen: boolean }; // Undo restores the chat, and reopens it if it was open
 
 function isWideScreen() {
   return window.matchMedia?.(WIDE_SCREEN).matches ?? true;
@@ -126,25 +112,16 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   const liveStepsOpen = useRef(new Map<string, boolean>());
   const [sidebarOpen, setSidebarOpen] = useState(isWideScreen);
   const [toast, setToast] = useState<Toast | null>(null);
-  // The demo repositories: they carry the simulated ingestion, which the registry has no
-  // equivalent for (real ingestion is a command run outside the app).
-  const [repos, setRepos] = useState(loadRepos);
-  // The sources in public.sources. null until the backend answers, and stays null when it has
-  // no registry (no Postgres, or the API is down): the demo data then stands in for it.
-  const [registry, setRegistry] = useState<Source[] | null>(null);
-  // Whether the registry has answered yet. While it is loading, no demo data is shown: a
-  // page that flashes made-up repositories is worse than one that says it is loading.
-  const [registryState, setRegistryState] = useState<"loading" | "ready" | "missing">("loading");
-  // Ingestion runs started from this browser. They live in the API process, so they are polled.
-  const [jobs, setJobs] = useState<IngestJob[]>([]);
-  // What new questions are about. Empty means every source.
+  // Every project, for the header picker; null while loading.
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  // The project this conversation is about; null answers from everything.
+  const [projectId, setProjectId] = useState<number | null>(() => {
+    const saved = localStorage.getItem(PROJECT_KEY);
+    return saved ? Number(saved) : null;
+  });
+  // The scope sent to the pipeline: derived from the project, kept for the UI and old chats.
   const [selection, setSelection] = useState<Selection>(loadSelection);
-  const [addingRepo, setAddingRepo] = useState(false);
-  // The projects workspace screen (a separate, self-contained panel).
   const [projectsOpen, setProjectsOpen] = useState(false);
-  // The repository whose ingestion card is showing, if any.
-  const [progressFor, setProgressFor] = useState<string | null>(null);
-  const lastStatus = useRef(new Map<string, RepoStatus>(repos.map((r) => [r.fullName, r.status])));
   const bottomRef = useRef<HTMLDivElement>(null);
   // Follow new text only while the reader is at the bottom; scrolling up stops it until they come back.
   const stickToBottom = useRef(true);
@@ -163,158 +140,46 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     saveSelection(selection);
   }, [selection]);
 
-  // What the picker lists: the real registry when the backend has one, the demo repositories
-  // otherwise. The demo rows also carry the simulated ingestion the registry has no equivalent for.
-  const pickSources = useMemo<PickSource[]>(() => {
-    if (registryState === "loading") return [];
-    if (registry) {
-      return registry.map((source) => {
-        const job = jobFor(jobs, source.id);
-        const running = job?.status === "running" || job?.status === "queued";
-        const failed = job?.status === "failed";
-        // What the row says about ingestion: the run in this browser first, then what the
-        // database recorded from an earlier one.
-        const meta = running
-          ? `ingesting now… (${elapsed(job!.started_at)})`
-          : failed
-            ? `failed: ${short(job!.error ?? "unknown error")}`
-            : source.last_error
-              ? `failed: ${short(source.last_error)}`
-              : source.last_synced_at
-                ? `synced ${timeAgo(source.last_synced_at)}`
-                : "not ingested yet — click to ingest";
-        return {
-          kind: source.kind,
-          externalId: source.external_id,
-          title: source.kind === "jira" ? source.project_key ?? source.external_id : source.external_id.split("/")[1] ?? source.external_id,
-          subtitle: source.kind === "jira" ? source.site ?? "" : source.external_id.split("/")[0] ?? "",
-          status: running ? ("ingesting" as const) : failed ? ("failed" as const) : ("ready" as const),
-          meta,
-        };
-      });
+  // The projects, for the header picker. Refreshed when the panel closes, since it may have
+  // created or changed one.
+  const refreshProjects = useCallback(async () => {
+    try {
+      setProjects(await listProjects());
+    } catch {
+      setProjects([]); // no backend: the picker offers "All sources" only
     }
-    return repos.map((repo) => ({
-      kind: "github" as const,
-      demo: true,
-      externalId: repo.fullName,
-      title: repo.fullName.split("/")[1] ?? repo.fullName,
-      subtitle: repo.fullName.split("/")[0] ?? "",
-      status: repo.status,
-      percent: repo.status === "ingesting" ? ingestionPercent(repo) : undefined,
-      stage: repo.ingestion ? STAGES[repo.ingestion.stage]?.label : undefined,
-      meta: [
-        repo.language,
-        formatCount(repo.commits, "commit"),
-        formatCount(repo.pullRequests, "PR"),
-        repo.lastSyncedAt ? `synced ${timeAgo(repo.lastSyncedAt)}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    }));
-  }, [registry, registryState, repos, jobs]);
+  }, []);
 
-  // The real list of sources, once. Without one, the demo repositories are all the app knows.
-  const refreshSources = useCallback(
-    async (signal?: AbortSignal, initial = false) => {
-      const response = await fetchSources(signal);
-      if (!response?.available) return false;
-      setRegistryState("ready");
-      setRegistry(response.sources);
-      if (!initial) return true;
-      // The registry's own selection is the default: it is what `run.py --all` ingests too.
-      const chosen = response.sources.filter((s) => s.selected);
-      if (chosen.length > 0) {
-        setSelection({
-          repos: chosen.filter((s) => s.kind === "github").map((s) => s.external_id),
-          jiraProjects: chosen.filter((s) => s.kind === "jira").map((s) => s.external_id),
-        });
-      }
-      return true;
-    },
-    [],
-  );
-
-  // Loaded once, with a few retries: the API is often started next to the UI, and a page
-  // that loaded a second early would otherwise sit on the demo data for good.
   useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-    async function load(attempt: number) {
-      const ok = await refreshSources(controller.signal, true).catch(() => false);
-      if (cancelled) return;
-      if (ok) return;
-      if (attempt < SOURCES_RETRIES) {
-        setTimeout(() => void load(attempt + 1), SOURCES_RETRY_MS);
-      } else {
-        setRegistryState("missing"); // no backend: the demo repositories stand in for it
-      }
+    void refreshProjects();
+  }, [refreshProjects]);
+
+  useEffect(() => {
+    try {
+      if (projectId === null) localStorage.removeItem(PROJECT_KEY);
+      else localStorage.setItem(PROJECT_KEY, String(projectId));
+    } catch {
+      // storage blocked: the choice lasts for this page
     }
-    void load(0);
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [refreshSources]);
+  }, [projectId]);
 
-  // Ingestion runs live in the API process: ask how they are doing while any is running.
-  const jobsRunning = jobs.some((job) => job.status === "running" || job.status === "queued");
-  const seenJobs = useRef(new Map<number, string>());
+  // A project *is* the scope: its repositories, and the Jira projects of its boards. The
+  // pipeline still takes a selection, so this keeps the display (and older chats) in step.
   useEffect(() => {
-    if (!registry || !jobsRunning) return;
-    const controller = new AbortController();
-    const timer = setInterval(() => {
-      fetchJobs(controller.signal)
-        .then((latest) => {
-          if (latest) setJobs(latest);
-        })
-        .catch(() => {
-          // The next poll will try again.
-        });
-    }, JOB_POLL_MS);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, [registry, jobsRunning]);
-
-  // A run that has just finished: say so, and bring the list up to date (it holds the sync time).
-  useEffect(() => {
-    for (const job of jobs) {
-      if (seenJobs.current.get(job.source_id) === job.status) continue;
-      seenJobs.current.set(job.source_id, job.status);
-      if (job.status === "succeeded") {
-        setToast({ kind: "ready", repo: job.target });
-        void refreshSources();
-      } else if (job.status === "failed") {
-        setToast({ kind: "failed", text: `${job.target} could not be ingested: ${short(job.error ?? "unknown error", 120)}` });
-        void refreshSources();
-      }
+    const project = projects?.find((candidate) => candidate.id === projectId) ?? null;
+    if (!project) {
+      setSelection({ repos: [], jiraProjects: [] });
+      return;
     }
-  }, [jobs, refreshSources]);
-
-  useEffect(() => {
-    saveRepos(repos);
-  }, [repos]);
-
-  // The simulated ingestion: runs while any repository is ingesting.
-  const ingesting = repos.some((r) => r.status === "ingesting");
-  useEffect(() => {
-    if (!ingesting) return;
-    const timer = setInterval(
-      () => setRepos((prev) => prev.map((r) => advanceIngestion(r, INGESTION_TICK_MS))),
-      INGESTION_TICK_MS,
-    );
-    return () => clearInterval(timer);
-  }, [ingesting]);
-
-  // A repository that just finished says so, unless its card is already showing that.
-  useEffect(() => {
-    for (const repo of repos) {
-      const finished = lastStatus.current.get(repo.fullName) === "ingesting" && repo.status === "ready";
-      if (finished && repo.fullName !== progressFor) setToast({ kind: "ready", repo: repo.fullName });
-    }
-    lastStatus.current = new Map(repos.map((r) => [r.fullName, r.status]));
-  }, [repos, progressFor]);
+    const jiraProjects = [
+      ...new Set(
+        project.boards
+          .filter((board) => board.project_key)
+          .map((board) => `${board.site}/${board.project_key}`),
+      ),
+    ];
+    setSelection({ repos: project.repositories.map((repo) => repo.full_name), jiraProjects });
+  }, [projects, projectId]);
 
   // Called as answers and steps arrive and while an answer types out. Instant, not smooth:
   // a smooth scroll still moving would read as the reader scrolling away.
@@ -381,11 +246,12 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
 
     const history = toHistory(messages);
     let chatId = active?.id;
-    // A chat keeps the sources it was started on, so an answer always covers the same ones.
+    // A chat keeps the project it was started on, so an answer always covers the same scope.
     const asked = active ? chatSelection(active) : selection;
+    const askedProject = active ? chatProject(active) : projectId;
     const repo = asked.repos[0] ?? null;
     if (!chatId) {
-      const chat = newChat(question, repo, asked);
+      const chat = newChat(question, repo, asked, askedProject);
       chatId = chat.id;
       setChats((prev) => [chat, ...prev]);
       setActiveId(chat.id);
@@ -410,7 +276,14 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     showProgress();
     try {
       const response = await askQuestion(
-        { question, history, selection: toChatSelection(asked) },
+        {
+          question,
+          history,
+          // A project is authoritative; the selection is the snapshot for older chats.
+          ...(askedProject === null
+            ? { selection: toChatSelection(asked) }
+            : { project: askedProject }),
+        },
         undefined,
         (event) => {
           if (event.type === "step") {
@@ -492,52 +365,8 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     if (toast?.kind === "deleted") {
       restoreChat(toast.chatId);
       if (toast.wasOpen) setActiveId(toast.chatId);
-    } else if (toast?.kind === "ready") {
-      // A Jira target is "<site>/<KEY>", a repository "owner/name": the registry knows which.
-      const isJira = registry?.some((s) => s.kind === "jira" && s.external_id === toast.repo) ?? false;
-      chooseSelection(
-        isJira ? { repos: [], jiraProjects: [toast.repo] } : { repos: [toast.repo], jiraProjects: [] },
-      );
     }
     setToast(null);
-  }
-
-  // A repository added while the backend has no registry: the demo data stands in for it.
-  function addRepo(fullName: string) {
-    setRepos((prev) => [...prev, newRepo(fullName)]);
-    setAddingRepo(false);
-    setProgressFor(fullName);
-  }
-
-  // A source the backend registered. Adding one means wanting it: select it and fill it.
-  function addSource(source: Source) {
-    setRegistry((prev) => [...(prev ?? []), source]);
-    setAddingRepo(false);
-    chooseSelection(
-      source.kind === "jira"
-        ? { repos: selection.repos, jiraProjects: [...selection.jiraProjects, source.external_id] }
-        : { repos: [...selection.repos, source.external_id], jiraProjects: selection.jiraProjects },
-    );
-    void ingestSource(source.id, source.external_id);
-  }
-
-  /** Start filling the database for one source, and say what happened if it cannot start. */
-  async function ingestSource(id: number, target: string) {
-    const result = await startIngest(id);
-    if ("error" in result) {
-      setToast({ kind: "failed", text: `${target}: ${result.error}` });
-      return;
-    }
-    setJobs((prev) => [result.job, ...prev.filter((job) => job.source_id !== id)]);
-  }
-
-  function retryRepo(fullName: string) {
-    setRepos((prev) => prev.map((r) => (r.fullName === fullName ? retryIngestion(r) : r)));
-  }
-
-  function askAboutRepo(fullName: string) {
-    chooseSelection({ repos: [fullName], jiraProjects: [] });
-    setProgressFor(null);
   }
 
   function closeSidebarOnNarrowScreen() {
@@ -565,61 +394,19 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     if (active && selectionKey(chatSelection(active)) !== selectionKey(next)) setActiveId(null);
   }
 
-  function toggleSource(kind: "github" | "jira", externalId: string) {
-    // With a registry, a source that holds nothing yet has nothing to be selected for: an
-    // ingestion is what it needs. The demo rows keep their simulated progress card.
-    const registered = registry?.find((s) => s.kind === kind && s.external_id === externalId);
-    if (registry && registered) {
-      const job = jobFor(jobs, registered.id);
-      if (job?.status === "running" || job?.status === "queued") return; // the row already says so
-      if (!registered.last_synced_at || registered.last_error || job?.status === "failed") {
-        void ingestSource(registered.id, externalId);
-        return;
-      }
-    }
-    const source = pickSources.find((s) => s.kind === kind && s.externalId === externalId);
-    if (!registry && source?.status && source.status !== "ready") {
-      setProgressFor(externalId); // the demo's ingesting or failed repository
-      return;
-    }
-    const next = toggle(selection, kind, externalId);
-    chooseSelection(next);
-    // Keep the registry's own selection in step: it is what `run.py --all` ingests.
-    if (registered) {
-      const checked = has(next, kind, externalId);
-      setRegistry((prev) => prev?.map((s) => (s.id === registered.id ? { ...s, selected: checked } : s)) ?? null);
-      void setSourceSelected(registered.id, checked);
-    }
-  }
-
   function emptyRepoLine() {
-    if (isEmpty(selection)) {
-      const ready = pickSources.filter((s) => (s.status ?? "ready") === "ready").length;
-      return <>Asking about all {ready} ready sources</>;
-    }
-    const names = selectionNames(selection, registry ?? []);
-    if (isEmpty({ repos: [], jiraProjects: [] }) || names.length === 0) {
-      // Demo data: the repository's counts live in api/repos.ts, not in the registry.
-      const repo = repos.find((r) => selection.repos.length === 1 && r.fullName === selection.repos[0]);
-      if (repo) {
-        return (
-          <>
-            Asking about <b>{repo.fullName}</b>: {formatCount(repo.commits, "commit")},{" "}
-            {formatCount(repo.pullRequests, "pull request")}, {formatCount(repo.components, "component")}
-          </>
-        );
-      }
+    const project = projects?.find((candidate) => candidate.id === projectId);
+    if (project) {
+      const repos = project.repositories.length;
+      const boards = project.boards.length;
       return (
         <>
-          Asking about <b>{[...selection.repos, ...selection.jiraProjects].join(", ")}</b>
+          Asking about <b>{project.name}</b>: {formatCount(repos, "repository")},{" "}
+          {formatCount(boards, "board")}
         </>
       );
     }
-    return (
-      <>
-        Asking about <b>{names.join(", ")}</b>
-      </>
-    );
+    return <>Asking across everything ingested</>;
   }
 
   function onSubmit(e: FormEvent) {
@@ -634,7 +421,6 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
     }
   }
 
-  const progressRepo = repos.find((r) => r.fullName === progressFor);
 
   return (
     <div className={`app${sidebarOpen ? " sidebar-open" : ""}`}>
@@ -671,14 +457,15 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
             <h1>Contribution Intelligence</h1>
             <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>
           </div>
-          <RepoPicker
-            sources={pickSources}
-            loading={registryState === "loading"}
-            selection={selection}
-            onToggle={toggleSource}
-            onClear={() => chooseSelection({ repos: [], jiraProjects: [] })}
-            onAdd={() => setAddingRepo(true)}
-            onShowProgress={setProgressFor}
+          <ProjectPicker
+            projects={projects}
+            selected={projectId}
+            onSelect={(next) => {
+              setProjectId(next);
+              // a chat is about one project, so switching starts a new one
+              if (active && chatProject(active) !== next) setActiveId(null);
+            }}
+            onManage={() => setProjectsOpen(true)}
           />
           <button
             className="icon-button"
@@ -788,39 +575,21 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
 
       {toast && (
         <div className="toast" role="status">
-          <span>
-            {toast.kind === "deleted"
-              ? "Chat deleted"
-              : toast.kind === "failed"
-                ? toast.text
-                : `${toast.repo} is ready`}
-          </span>
-          <button onClick={onToastAction}>
-            {toast.kind === "deleted" ? "Undo" : toast.kind === "failed" ? "Dismiss" : "Ask about it"}
-          </button>
+          <span>Chat deleted</span>
+          <button onClick={onToastAction}>Undo</button>
         </div>
       )}
 
-      {projectsOpen && <ProjectsPanel session={session} onClose={() => setProjectsOpen(false)} />}
-
-      {addingRepo && (
-        <AddRepoDialog
-          existing={repos.map((r) => r.fullName)}
-          registry={registry !== null}
-          onAdd={addRepo}
-          onAdded={addSource}
-          onClose={() => setAddingRepo(false)}
+      {projectsOpen && (
+        <ProjectsPanel
+          session={session}
+          onClose={() => {
+            setProjectsOpen(false);
+            void refreshProjects();
+          }}
         />
       )}
 
-      {progressRepo && (
-        <IngestionProgress
-          repo={progressRepo}
-          onClose={() => setProgressFor(null)}
-          onRetry={retryRepo}
-          onUse={askAboutRepo}
-        />
-      )}
     </div>
   );
 }

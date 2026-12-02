@@ -92,18 +92,55 @@ def test_a_taken_slug_is_a_409_not_a_crash(client, monkeypatch):
     assert "already exists" in res.json()["detail"]
 
 
-def test_a_repository_that_is_not_ingested_is_a_422_with_the_reason(client, monkeypatch):
+def test_adding_a_repository_by_link_starts_its_ingestion(client, monkeypatch):
+    """A link in a project is a request for the data: link it, register the source, ingest it."""
+    started = []
+    linked = []
+
+    class RowCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            self._last = " ".join(sql.split())
+
+        def fetchone(self):
+            return (7,)  # the source id
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return RowCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository",
+                        lambda cur, pid, full_name: linked.append((pid, full_name)))
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target: started.append((source_id, kind, target)))
+
+    res = client.post("/projects/1/repositories",
+                      json={"url": "https://github.com/ArmonG6/GraphRAG"})
+
+    assert res.status_code == 201
+    assert linked == [(1, "ArmonG6/GraphRAG")]        # the URL is normalised
+    assert started == [(7, "github", "ArmonG6/GraphRAG")]
+
+
+def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
 
-    def missing(cur, project_id, full_name):
-        raise projects_store.ProjectError(f"{full_name} is not ingested yet, so it cannot be added to a project.")
-
-    monkeypatch.setattr(projects_store, "add_repository", missing)
-
-    res = client.post("/projects/1/repositories", json={"full_name": "nobody/nothing"})
+    res = client.post("/projects/1/repositories", json={"url": "not a repo"})
 
     assert res.status_code == 422
-    assert "not ingested" in res.json()["detail"]
+
+
+def test_unlinking_a_repository_keeps_its_data(client, monkeypatch):
+    removed = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "remove_repository",
+                        lambda cur, pid, full_name: removed.append((pid, full_name)) or True)
+
+    res = client.delete("/projects/1/repositories?full_name=ArmonG6/GraphRAG")
+
+    assert res.status_code == 200
+    assert removed == [(1, "ArmonG6/GraphRAG")]
 
 
 def test_an_unknown_project_is_a_404(client, monkeypatch):
@@ -187,3 +224,17 @@ def test_rows_become_dicts_whatever_the_cursor_returns():
             return [(1, "contrib")]
 
     assert projects_store._rows(Described()) == [{"id": 1, "slug": "contrib"}]
+
+
+def test_the_browser_s_may_delete_a_project_link():
+    """A preflight the API refuses reads as "the backend is not reachable" in the UI."""
+    res = TestClient(api.app).options(
+        "/projects/1/repositories",
+        headers={"Origin": "http://localhost:5173",
+                 "Access-Control-Request-Method": "DELETE"},
+    )
+
+    assert res.status_code == 200
+    allowed = res.headers["access-control-allow-methods"]
+    for method in ("GET", "POST", "PATCH", "DELETE"):
+        assert method in allowed

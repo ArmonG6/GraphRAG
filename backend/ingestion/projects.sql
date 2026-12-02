@@ -21,9 +21,8 @@
 -- is harmless: a join simply finds nothing, and jira_github_join.sql resolves the
 -- boards into project_jira_boards_resolved.
 --
--- The same goes for repositories: repository_id is repositories.id as GitHub reports
--- it, which does not change when a repository is re-ingested, so a project keeps its
--- repositories across a schema reload even though the table was dropped and rebuilt.
+-- The same goes for repositories: a link is the repository's name ("owner/name"), which
+-- survives both a schema reload and the gap before a repository is ingested at all.
 -- =====================================================================
 
 BEGIN;
@@ -43,16 +42,20 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects (lower(owner_email));
 CREATE INDEX IF NOT EXISTS idx_projects_owner_id ON projects (owner_id) WHERE owner_id IS NOT NULL;
 
+-- Linked by name, not by repositories.id: a project is given a repository *before* it is
+-- ingested (adding one starts the ingestion), and the row in repositories only exists once
+-- that finishes. The join above resolves the name to the row, so a project shows its
+-- repository as "ingesting" and then as ingested, without a second write.
 CREATE TABLE IF NOT EXISTS project_repositories (
-    project_id    BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-    repository_id BIGINT NOT NULL,                                 -- repositories.id (GitHub's id)
-    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (project_id, repository_id)
+    project_id BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    full_name  TEXT NOT NULL,                                      -- "owner/name"
+    added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (project_id, full_name)
 );
 
 -- "which projects is this repository in", for the picker and for scoping.
-CREATE INDEX IF NOT EXISTS idx_project_repositories_repo
-    ON project_repositories (repository_id);
+CREATE INDEX IF NOT EXISTS idx_project_repositories_name
+    ON project_repositories (lower(full_name));
 
 CREATE TABLE IF NOT EXISTS project_jira_boards (
     project_id    BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
