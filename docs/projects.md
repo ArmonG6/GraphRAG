@@ -57,7 +57,7 @@ links survive, and the repository link resolves again once the repository is bac
 | `DELETE /projects/{id}` | — | 204; the repositories and boards are untouched |
 | `POST /projects/{id}/repositories` | `{full_name}` | 201, or 422 if it is not ingested |
 | `DELETE /projects/{id}/repositories/{repository_id}` | — | the updated project |
-| `POST /projects/{id}/boards` | `{site, board_jira_id}` | 201; the board need not be ingested |
+| `POST /projects/{id}/boards` | `{site, board_jira_id, jira_project_key?}` | 201; the board need not be ingested |
 | `DELETE /projects/{id}/boards/{site}/{board_jira_id}` | — | the updated project |
 | `GET /projects/available-sources` | — | what can be added: ingested repositories and boards |
 
@@ -68,6 +68,22 @@ curl -s -X POST localhost:8000/projects -H 'Content-Type: application/json' \
 curl -s -X POST localhost:8000/projects/1/repositories -H 'Content-Type: application/json' \
   -d '{"full_name":"ArmonG6/GraphRAG"}'
 ```
+
+### Boards, and the project key
+
+A board is linked by `(site, board_jira_id)` — the number in the board's URL
+(`…/boards/1`) — plus an optional `jira_project_key` (`SCRUM`). The key matters: a board only
+reveals its Jira project once the board has been ingested (the Agile API answers for it), so a
+project with only the board id cannot include that Jira project's issues in its questions. With
+the key stored, it can:
+
+```
+project scope: {'repos': ['ArmonG6/GraphRAG'],
+                'jira_projects': ['nischalkharel7.atlassian.net/SCRUM']}
+```
+
+In the app, a project's board row takes the site, the board id and (optionally) the key, and
+shows `board 1 · SCRUM`; a board that is not ingested shows `(not ingested)` instead of a name.
 
 ## In the app
 
