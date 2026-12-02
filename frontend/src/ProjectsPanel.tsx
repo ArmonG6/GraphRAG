@@ -112,19 +112,31 @@ export default function ProjectsPanel({
     ingested: boolean;
     last_error: string | null;
     last_synced_at: string | null;
-    job_status?: string | null;
+    job?: { status: string; started_at: string; line: string | null } | null;
   };
 
   /** True while that item's ingestion is running, first time or a re-run. */
   function running(item: Linked): boolean {
-    return item.job_status === "running" || item.job_status === "queued";
+    return item.job?.status === "running" || item.job?.status === "queued";
   }
 
-  /** "ingested", "ingesting…", "FAILED" or "MISSING" for a repository or a board. */
+  /** "2:13", the time the running job has taken. */
+  function elapsed(item: Linked): string {
+    if (!item.job) return "";
+    const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(item.job.started_at)) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+
+  /** "ingested", "ingesting… (0:42) · 25 commits", "FAILED" or "not ingested". */
   function stateOf(item: Linked): string {
-    if (running(item)) return "ingesting…";
+    if (running(item)) {
+      const line = item.job?.line?.replace(/^\$ .*/, "");
+      return ["ingesting…", elapsed(item), line].filter(Boolean).join(" · ");
+    }
     if (item.last_error) return "FAILED";
-    return item.ingested ? "ingested" : "ingesting…";
+    if (item.ingested) return "ingested";
+    // No job and nothing ingested: a job that ended with the process, or one that never ran.
+    return "not ingested — add it again";
   }
 
   function stateTitle(item: Linked): string {

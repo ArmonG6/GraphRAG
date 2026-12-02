@@ -4,6 +4,14 @@
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
+/** The part of an ingestion job a project row needs. */
+export interface IngestJob {
+  status: "queued" | "running" | "succeeded" | "failed";
+  started_at: string;
+  /** The last line it printed, e.g. "  ...25 commits" — a sign of life while it works. */
+  line: string | null;
+}
+
 export interface ProjectRepository {
   /** "owner/name". The link is the name, so it exists before the repository is ingested. */
   full_name: string;
@@ -13,8 +21,8 @@ export interface ProjectRepository {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
-  /** The ingestion running right now, if one is ("queued" | "running"). */
-  job_status?: string | null;
+  /** The ingestion running right now, if any: its status, start, and last printed line. */
+  job?: IngestJob | null;
 }
 
 export interface ProjectBoard {
@@ -29,8 +37,8 @@ export interface ProjectBoard {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
-  /** The ingestion running right now, if one is ("queued" | "running"). */
-  job_status?: string | null;
+  /** The ingestion running right now, if any: its status, start, and last printed line. */
+  job?: IngestJob | null;
 }
 
 export interface Project {

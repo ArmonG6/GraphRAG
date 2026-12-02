@@ -65,7 +65,7 @@ def test_listing_projects_returns_what_the_store_gave(client, monkeypatch):
     assert body[0]["slug"] == "contrib"
     # each repository carries the live job, so a re-ingest is visible while it runs
     assert body[0]["repositories"] == [
-        {"id": 10, "full_name": "ArmonG6/GraphRAG", "job_status": None},
+        {"id": 10, "full_name": "ArmonG6/GraphRAG", "job": None},
     ]
     assert body[0]["boards"][0]["name"] == "SCRUM board"
 
@@ -280,3 +280,25 @@ def test_the_browser_s_may_delete_a_project_link():
     allowed = res.headers["access-control-allow-methods"]
     for method in ("GET", "POST", "PATCH", "DELETE"):
         assert method in allowed
+
+
+def test_a_running_job_reports_its_last_line(client, monkeypatch):
+    """A first ingest takes minutes; the row needs a sign of life beyond "ingesting…"."""
+    from app.jobs import ingestions
+
+    class Job:
+        status = "running"
+        started_at = "2026-12-02T10:00:00+00:00"
+        lines = ["$ python ingestion/run.py --repo a/b", "Repository id 7 stored", "  ...25 commits"]
+
+    monkeypatch.setattr(ingestions, "get", lambda source_id: Job())
+    monkeypatch.setattr(projects_store, "list_projects",
+                        lambda cur, owner_email=None: [{**PROJECT,
+                                                        "repositories": [{"full_name": "a/b",
+                                                                          "ingested": False,
+                                                                          "source_id": 5}]}])
+
+    repo = client.get("/projects").json()[0]["repositories"][0]
+
+    assert repo["job"] == {"status": "running", "started_at": "2026-12-02T10:00:00+00:00",
+                           "line": "  ...25 commits"}

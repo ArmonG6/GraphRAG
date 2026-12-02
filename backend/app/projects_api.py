@@ -156,11 +156,17 @@ def _with_jobs(project: Project) -> Project:
     Attach the ingestion job that is running right now, if any, to each repository and board.
 
     `ingested` means the last run finished; a re-run has started but the rows still say
-    "ingested", so without this the panel would look idle while work is happening.
+    "ingested", so without this the panel would look idle while work is happening. The job's
+    last log line is included because a first ingest spends minutes cloning and walking
+    commits, and "ingesting…" alone gives no sign of life.
     """
     for item in [*project.repositories, *project.boards]:
         job = ingestions.get(item["source_id"]) if item.get("source_id") else None
-        item["job_status"] = job.status if job else None
+        item["job"] = None if job is None else {
+            "status": job.status,
+            "started_at": job.started_at,
+            "line": next((line for line in reversed(list(job.lines)) if line.strip()), None),
+        }
     return project
 
 
