@@ -140,6 +140,9 @@ export default function ProjectsPanel({
     const step = item.job?.step ?? "";
     if (/enrich\.py|summarize_prs|embed_summaries/.test(step)) return "summarising…";
     if (/sync_github_graph|sync_jira_graph|expertise/.test(step)) return "building the graph…";
+    // Older runs summarise inside run.py: fall back to what it is printing ([12/414] …, "analyzed").
+    const line = item.job?.line ?? "";
+    if (/^\[\d+\/\d+\]/.test(line.trim()) || /analy[sz]ed/i.test(line)) return "summarising…";
     return "ingesting…";
   }
 

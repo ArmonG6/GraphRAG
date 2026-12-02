@@ -31,8 +31,10 @@ def test_a_repository_ingest_skips_the_llm_unless_asked(monkeypatch):
     plain = ingest_jobs.command("github", "acme/shop")
     enriched = ingest_jobs.command("github", "acme/shop", enrich=True)
 
+    # The ingest never summarises; enrichment is a step of its own (see the phase in the UI).
     assert plain[0][1:] == ["ingestion/run.py", "--source", "github", "--repo", "acme/shop", "--skip-enrich"]
-    assert "--skip-enrich" not in enriched[0]
+    assert enriched[0][1:] == plain[0][1:]
+    assert [step[1] for step in enriched[1:3]] == ["ingestion/enrich.py", "ingestion/summarize_prs.py"]
     # No Neo4j configured: nothing to project to, and no graph step to fail on.
     assert len(plain) == 1
 
@@ -94,10 +96,10 @@ def test_enriching_also_summarizes_and_embeds_pull_requests(monkeypatch):
     steps = ingest_jobs.command("github", "a/b", enrich=True)
 
     assert [step[1] for step in steps] == [
-        "ingestion/run.py", "ingestion/summarize_prs.py", "-m", "ingestion/sync_github_graph.py",
-        "ingestion/expertise.py",
+        "ingestion/run.py", "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+        "ingestion/sync_github_graph.py", "ingestion/expertise.py",
     ]
-    assert steps[2][2] == "ingestion.embed_summaries"
+    assert steps[3][2] == "ingestion.embed_summaries"
 
 
 def test_without_neo4j_nothing_is_projected(monkeypatch):
@@ -106,7 +108,9 @@ def test_without_neo4j_nothing_is_projected(monkeypatch):
     monkeypatch.delenv("NEO4J_URI", raising=False)
     steps = ingest_jobs.command("github", "a/b", enrich=True)
 
-    assert [step[1] for step in steps] == ["ingestion/run.py", "ingestion/summarize_prs.py", "-m"]
+    assert [step[1] for step in steps] == [
+        "ingestion/run.py", "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+    ]
 
 
 def test_an_unknown_kind_is_refused():

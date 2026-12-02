@@ -69,15 +69,16 @@ def command(kind: str, target: str, *, enrich: bool = False, since: str | None =
         return steps
     if kind == "github":
         ingest = [python, "ingestion/run.py", "--source", "github", "--repo", target]
-        if not enrich:
-            ingest.append("--skip-enrich")
+        # Enrichment is always its own step, even when it was asked for with the ingest: run.py
+        # would otherwise summarise inside the same process, where it looks like "ingesting"
+        # and its progress cannot be told apart from the commit walk.
+        ingest.append("--skip-enrich")
         if since:
             # A big repository is not a demo target: bound the history up front.
             ingest += ["--since", since]
         steps = [ingest]
         if enrich:
-            # run.py summarizes commits; pull requests and the vectors that search uses are
-            # separate jobs, and both must land before the graph is projected.
+            steps.append([python, "ingestion/enrich.py"])
             steps.append([python, "ingestion/summarize_prs.py"])
             steps.append([python, "-m", "ingestion.embed_summaries"])
         graph = [python, "ingestion/sync_github_graph.py"]
