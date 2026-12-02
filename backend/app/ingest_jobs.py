@@ -113,9 +113,11 @@ class Job:
 class JobRunner:
     """Starts ingestions and remembers how they went. One per API process."""
 
-    def __init__(self, run=subprocess.run):
-        # `run` is injected by tests: no process is started there.
+    def __init__(self, run=None, popen=None):
+        # Tests inject `run` (a whole step at once, no process). Production leaves it None and
+        # streams the step's output line by line, so a long clone or commit walk is visible.
         self._run = run
+        self._popen = popen or subprocess.Popen
         self._jobs: dict[int, Job] = {}
         self._lock = threading.Lock()
 
@@ -167,19 +169,12 @@ class JobRunner:
         try:
             for step in steps:
                 job.add_line("$ " + " ".join(step))
-                result = self._run(step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=env)
-                for line in (result.stdout or "").splitlines():
-                    job.add_line(line)
-                    if line.strip():
-                        print(f"[{job.target}] {line}", flush=True)  # the API terminal sees it too
-                for line in (result.stderr or "").splitlines():
-                    job.add_line(line)
-                    if line.strip():
-                        print(f"[{job.target}] {line}", flush=True)
-                if result.returncode != 0:
+                print(f"[{job.target}] $ {' '.join(step)}", flush=True)
+                returncode, output = self._execute(step, job, env)
+                if returncode != 0:
                     job.status = FAILED
-                    job.error = _last_error(result.stderr or result.stdout) or \
-                        f"{' '.join(step[:3])} exited with {result.returncode}."
+                    job.error = _last_error(output) or \
+                        f"{' '.join(step[:3])} exited with {returncode}."
                     break
             else:
                 job.status = SUCCEEDED
@@ -189,6 +184,28 @@ class JobRunner:
             job.add_line(f"Failed to run: {error}")
         finally:
             job.finished_at = dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+    def _execute(self, step: list[str], job: Job, env: dict) -> tuple[int, str]:
+        """Run one step, collecting its output. Returns (exit code, output)."""
+        if self._run is not None:  # tests: no process
+            result = self._run(step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=env)
+            output = (result.stdout or "") + (result.stderr or "")
+            for line in output.splitlines():
+                job.add_line(line)
+            return result.returncode, output
+
+        process = self._popen(
+            step, cwd=str(BACKEND_DIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, env=env,
+        )
+        collected = []
+        for line in process.stdout or ():
+            collected.append(line.rstrip())
+            job.add_line(line)
+            if line.strip():
+                print(f"[{job.target}] {line.rstrip()}", flush=True)
+        return process.wait(), "\n".join(collected)
 
 
 def _last_error(output: str) -> str | None:

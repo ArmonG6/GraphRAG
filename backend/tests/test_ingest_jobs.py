@@ -369,3 +369,45 @@ def test_the_jobs_endpoint_lists_what_is_running(stub):
 
     assert body["available"] is True
     assert [job["target"] for job in body["jobs"]] == ["acme/shop"]
+
+
+class FakeProcess:
+    """A streamed process: what Popen gives the runner, line by line."""
+
+    def __init__(self, lines, code=0):
+        self.stdout = iter(lines)
+        self._code = code
+        self.kwargs = {}
+
+    def wait(self):
+        return self._code
+
+
+def test_a_step_s_output_appears_as_it_is_printed(capsys):
+    """A clone or a commit walk prints nothing for minutes: each line must land immediately."""
+    seen = []
+
+    def popen(argv, **kwargs):
+        seen.append(kwargs)
+        return FakeProcess(["Repository id 7 stored\n", "  ...25 commits\n", "Done\n"])
+
+    job = wait_for(JobRunner(popen=popen).start(1, "github", "smogon/pokemon-showdown"))
+
+    assert job.status == SUCCEEDED
+    lines = [line for line in job.lines if line.strip()]
+    assert lines[-1] == "Done"
+    assert any("25 commits" in line for line in lines)
+    # and the person watching the API terminal sees them too
+    assert "Repository id 7 stored" in capsys.readouterr().out
+    assert seen[0]["stderr"] is subprocess.STDOUT  # stderr folded into the stream
+    assert seen[0]["text"] is True
+
+
+def test_a_streamed_step_that_fails_keeps_its_last_words():
+    def popen(argv, **kwargs):
+        return FakeProcess(["Ingesting a/b\n", "FATAL: repository not found\n"], code=1)
+
+    job = wait_for(JobRunner(popen=popen).start(2, "github", "a/b"))
+
+    assert job.status == FAILED
+    assert job.error == "FATAL: repository not found"
