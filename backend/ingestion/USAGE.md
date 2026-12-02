@@ -248,6 +248,41 @@ The API process needs the same settings the command needs: `PGPASSWORD` or `PG_D
 it and `/ingest` is empty, while `sources.last_synced_at` and `sources.last_error` keep the
 lasting record.
 
+## Projects
+
+A **project** is a workspace one person owns, holding any number of repositories and any number of
+Jira boards. It is app data, not ingested data, so it survives a schema reload.
+
+| Table | What it holds |
+|---|---|
+| `projects` | `owner_email` (the signed-in user), `owner_id` (their GitHub account, when known), `slug`, `name`, `description` |
+| `project_repositories` | which repositories are in it — many-to-many, so a repository can be in several projects |
+| `project_jira_boards` | which Jira boards are in it, as `(site, board_jira_id)` |
+
+```sql
+-- one project with a repository and a board
+INSERT INTO projects (owner_email, slug, name) VALUES ('you@example.com', 'contrib', 'Contribution Intelligence');
+INSERT INTO project_repositories (project_id, repository_id)
+  SELECT p.id, r.id FROM projects p, repositories r
+  WHERE p.slug = 'contrib' AND r.full_name = 'ArmonG6/GraphRAG';
+INSERT INTO project_jira_boards (project_id, site, board_jira_id)
+  SELECT p.id, 'nischalkharel7.atlassian.net', 1 FROM projects p WHERE p.slug = 'contrib';
+
+-- the boards, resolved to their names (with the Jira project they belong to)
+SELECT * FROM public.project_jira_boards_resolved WHERE project_slug = 'contrib';
+```
+
+**Why the references are loose.** `users`, `repositories` and `jira.boards` are all dropped and
+recreated by `schema.sql` and `jira_schema.sql`. A foreign key from a project into any of them would
+either make those reloads fail or take the projects down with them. So a project stores the ids and
+joins with `LEFT JOIN`: a board that was never ingested, or a repository that has not been
+re-ingested yet, simply has no matching row — the project keeps its membership, and the join starts
+resolving again as soon as the data is back. Repository ids come from GitHub and do not change
+between ingests.
+
+`python setup_db.py --source github|both` applies `projects.sql` after the schema; `--source jira`
+does not, because a project needs the GitHub tables.
+
 ## Several repositories and projects at once
 
 ```bash
@@ -293,6 +328,7 @@ Tables for each source are created by `setup_db.py`:
 | Source | File | Where the tables live |
 |---|---|---|
 | Registry | `sources.sql` | `public.sources` (never dropped; see above) |
+| Projects | `projects.sql` | `public.projects` + the repository and board links (never dropped) |
 | GitHub | `schema.sql` | `public` |
 | Jira | `jira_schema.sql` | `jira` schema |
 | Join | `jira_github_join.sql` | view `jira.user_github_commits` (email match) |

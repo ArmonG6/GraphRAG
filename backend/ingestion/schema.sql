@@ -278,4 +278,4 @@ CREATE TABLE pull_request_comments (
 CREATE INDEX idx_pr_comments_pr     ON pull_request_comments (pull_request_id);
 CREATE INDEX idx_pr_comments_author ON pull_request_comments (author_id);
 
-COMMIT;
+COMMIT;

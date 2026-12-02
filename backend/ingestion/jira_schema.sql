@@ -47,8 +47,10 @@ BEGIN;
 CREATE SCHEMA IF NOT EXISTS jira;
 SET LOCAL search_path TO jira;
 
--- The join view depends on the GitHub tables too; setup_db.py --source both recreates it.
+-- The join views depend on these tables too; setup_db.py --source both recreates them.
+-- user_github_commits is in this schema; the project boards view is in public (projects.sql).
 DROP VIEW IF EXISTS user_github_commits;
+DROP VIEW IF EXISTS public.project_jira_boards_resolved;
 DROP TABLE IF EXISTS sync_state;
 DROP TABLE IF EXISTS worklogs;
 DROP TABLE IF EXISTS issue_comments;
