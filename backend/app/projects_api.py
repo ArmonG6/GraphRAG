@@ -165,6 +165,7 @@ def _with_jobs(project: Project) -> Project:
         item["job"] = None if job is None else {
             "status": job.status,
             "started_at": job.started_at,
+            "step": job.step,
             "line": next((line for line in reversed(list(job.lines)) if line.strip()), None),
         }
     return project

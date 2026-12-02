@@ -105,6 +105,8 @@ class Job:
         self.kind = kind
         self.target = target
         self.status = QUEUED
+        # The step being run ("… ingestion/enrich.py"), so a caller can say what phase it is in.
+        self.step: str | None = None
         self.started_at = dt.datetime.now(dt.timezone.utc).isoformat()
         self.finished_at: str | None = None
         self.error: str | None = None
@@ -190,6 +192,7 @@ class JobRunner:
         env["PYTHONUNBUFFERED"] = "1"
         try:
             for step in steps:
+                job.step = " ".join(step)
                 job.add_line("$ " + " ".join(step))
                 print(f"[{job.target}] $ {' '.join(step)}", flush=True)
                 returncode, output = self._execute(step, job, env)

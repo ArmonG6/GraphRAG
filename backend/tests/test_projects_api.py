@@ -323,6 +323,7 @@ def test_a_running_job_reports_its_last_line(client, monkeypatch):
     class Job:
         status = "running"
         started_at = "2026-12-02T10:00:00+00:00"
+        step = "python ingestion/run.py --repo a/b"
         lines = ["$ python ingestion/run.py --repo a/b", "Repository id 7 stored", "  ...25 commits"]
 
     monkeypatch.setattr(ingestions, "get", lambda source_id: Job())
@@ -335,6 +336,7 @@ def test_a_running_job_reports_its_last_line(client, monkeypatch):
     repo = client.get("/projects").json()[0]["repositories"][0]
 
     assert repo["job"] == {"status": "running", "started_at": "2026-12-02T10:00:00+00:00",
+                           "step": "python ingestion/run.py --repo a/b",
                            "line": "  ...25 commits"}
 
 

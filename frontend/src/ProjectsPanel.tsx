@@ -120,7 +120,7 @@ export default function ProjectsPanel({
     last_synced_at: string | null;
     commits?: number;
     summarized?: number;
-    job?: { status: string; started_at: string; line: string | null } | null;
+    job?: { status: string; started_at: string; step?: string | null; line: string | null } | null;
   };
 
   /** True while that item's ingestion is running, first time or a re-run. */
@@ -135,11 +135,19 @@ export default function ProjectsPanel({
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
-  /** "ingested", "ingesting… (0:42) · 25 commits", "FAILED" or "not ingested". */
+  /** What the running job is doing: fetching, enriching, or projecting into the graph. */
+  function phase(item: Linked): string {
+    const step = item.job?.step ?? "";
+    if (/enrich\.py|summarize_prs|embed_summaries/.test(step)) return "summarising…";
+    if (/sync_github_graph|sync_jira_graph|expertise/.test(step)) return "building the graph…";
+    return "ingesting…";
+  }
+
+  /** "ingested", "summarising… (0:42) · 25 commits", "FAILED" or "not ingested". */
   function stateOf(item: Linked): string {
     if (running(item)) {
       const line = item.job?.line?.replace(/^\$ .*/, "");
-      return ["ingesting…", elapsed(item), line].filter(Boolean).join(" · ");
+      return [phase(item), elapsed(item), line].filter(Boolean).join(" · ");
     }
     if (item.last_error) return "FAILED";
     if (item.ingested) return "ingested";
@@ -262,8 +270,11 @@ export default function ProjectsPanel({
                   {project.repositories.map((repo) => (
                     <span key={repo.full_name} className="chip" title={stateTitle(repo)}>
                       {repo.full_name} · {stateOf(repo)}
-                      {repo.commits ? ` · ${repo.summarized ?? 0}/${repo.commits} summarised` : ""}
-                      {repo.commits !== undefined &&
+                      {repo.ingested && repo.commits
+                        ? ` · ${repo.summarized ?? 0}/${repo.commits} summarised`
+                        : ""}
+                      {repo.ingested &&
+                        repo.commits !== undefined &&
                         (repo.summarized ?? 0) < repo.commits &&
                         !running(repo) && (
                           <button

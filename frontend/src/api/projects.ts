@@ -8,6 +8,8 @@ const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 export interface IngestJob {
   status: "queued" | "running" | "succeeded" | "failed";
   started_at: string;
+  /** The command being run, e.g. "… ingestion/enrich.py" — which phase you are in. */
+  step?: string | null;
   /** The last line it printed, e.g. "  ...25 commits" — a sign of life while it works. */
   line: string | null;
 }
