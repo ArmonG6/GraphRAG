@@ -27,9 +27,9 @@ HERE = Path(__file__).resolve().parent
 SOURCES = ("github", "jira", "both")
 
 FILES = {
-    "github": ["sources.sql", "schema.sql"],
-    "jira": ["sources.sql", "jira_schema.sql"],
-    "both": ["sources.sql", "schema.sql", "jira_schema.sql", "jira_github_join.sql"],
+    "github": ["sources.sql", "app_users.sql", "schema.sql"],
+    "jira": ["sources.sql", "app_users.sql", "jira_schema.sql"],
+    "both": ["sources.sql", "app_users.sql", "schema.sql", "jira_schema.sql", "jira_github_join.sql"],
 }
 
 

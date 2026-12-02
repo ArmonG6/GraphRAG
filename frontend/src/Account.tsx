@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { initials, type Session } from "./api/session";
 import ThemeSwitch from "./ThemeSwitch";
 
-const METHOD_LABEL = { microsoft: "Microsoft", github: "GitHub", email: "email link" } as const;
+const METHOD_LABEL = {
+  password: "username and password",
+  microsoft: "Microsoft",
+  github: "GitHub",
+  email: "email link",
+} as const;
 
 /** The signed-in person, in the header: their initials, opening a menu with Sign out. */
 export default function Account({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
@@ -41,7 +46,7 @@ export default function Account({ session, onSignOut }: { session: Session; onSi
         <div className="account-menu" role="menu">
           <div className="account-who">
             <b>{session.name}</b>
-            <span>{session.email}</span>
+            <span>{session.username ?? session.email}</span>
             <span className="account-method">Signed in with {METHOD_LABEL[session.method]}</span>
           </div>
           <div className="account-section">

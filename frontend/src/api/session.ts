@@ -1,13 +1,20 @@
-// Who is signed in. Simulated, like api/repos.ts: no account is checked, and the session is
-// kept in this browser. Only this file knows that, so real sign-in (company SSO, GitHub)
-// later changes this file and leaves the components alone.
+// Who is signed in, kept in this browser. Username and password accounts are checked by the
+// backend (api/auth.ts). Microsoft, GitHub and email sign-in are still simulated here: no
+// account is checked for them.
 
-export type SignInMethod = "microsoft" | "github" | "email";
+import { logOutOnServer } from "./auth";
+
+export type SignInMethod = "password" | "microsoft" | "github" | "email";
 
 export interface Session {
   name: string;
-  email: string;
+  /** Set for a simulated sign-in. */
+  email?: string;
+  /** Set for a username and password account. */
+  username?: string;
   method: SignInMethod;
+  /** The backend session token, for username and password accounts. */
+  token?: string;
   /** ISO time. */
   signedInAt: string;
 }
@@ -45,14 +52,25 @@ export function loadSession(): Session | null {
   }
 }
 
+/** Remember a session in this browser and as the last method used. */
+export function saveSession(session: Session): Session {
+  write(SESSION_KEY, JSON.stringify(session));
+  write(LAST_METHOD_KEY, session.method);
+  return session;
+}
+
 export function signOut() {
+  const session = loadSession();
+  if (session?.token) void logOutOnServer(session.token);
   write(SESSION_KEY, null);
 }
 
 /** The method used last time, shown as "Last used" on the sign-in page. */
 export function lastMethod(): SignInMethod | null {
   const method = read(LAST_METHOD_KEY);
-  return method === "microsoft" || method === "github" || method === "email" ? method : null;
+  return method === "password" || method === "microsoft" || method === "github" || method === "email"
+    ? method
+    : null;
 }
 
 export function isWorkEmail(email: string): boolean {
@@ -71,17 +89,11 @@ function nameFromEmail(email: string): string {
 
 const DEMO_ACCOUNT = { name: "Demo User", email: "demo.user@client.example" };
 
-/** Pretend to sign in. `email` is only used by the email link. */
-export function signIn(method: SignInMethod, email?: string): Promise<Session> {
+/** Pretend to sign in (Microsoft, GitHub, email link). `email` is only used by the email link. */
+export function signIn(method: Exclude<SignInMethod, "password">, email?: string): Promise<Session> {
   const account = method === "email" && email ? { name: nameFromEmail(email), email: email.trim() } : DEMO_ACCOUNT;
   const session: Session = { ...account, method, signedInAt: new Date().toISOString() };
-  return new Promise((resolve) =>
-    setTimeout(() => {
-      write(SESSION_KEY, JSON.stringify(session));
-      write(LAST_METHOD_KEY, method);
-      resolve(session);
-    }, SIGN_IN_MS),
-  );
+  return new Promise((resolve) => setTimeout(() => resolve(saveSession(session)), SIGN_IN_MS));
 }
 
 export function initials(name: string): string {
