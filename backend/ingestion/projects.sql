@@ -58,10 +58,14 @@ CREATE INDEX IF NOT EXISTS idx_project_repositories_name
     ON project_repositories (lower(full_name));
 
 CREATE TABLE IF NOT EXISTS project_jira_boards (
-    project_id    BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-    site          TEXT NOT NULL,                                  -- "acme.atlassian.net"
-    board_jira_id BIGINT NOT NULL,                                -- jira.boards.jira_id on that site
-    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    project_id       BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    site             TEXT NOT NULL,                               -- "acme.atlassian.net"
+    board_jira_id    BIGINT NOT NULL,                             -- jira.boards.jira_id on that site
+    -- Optional: the board's Jira project ("SCRUM"). The board itself only reveals its project
+    -- once it has been ingested; with the key here, a project's questions include that Jira
+    -- project's issues straight away.
+    jira_project_key TEXT,
+    added_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (project_id, site, board_jira_id)
 );
 

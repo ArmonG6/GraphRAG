@@ -69,6 +69,11 @@ class RepositoryAdd(BaseModel):
 class BoardAdd(BaseModel):
     site: str = Field(description='The Jira host, e.g. "acme.atlassian.net".')
     board_jira_id: int
+    jira_project_key: str | None = Field(
+        default=None,
+        description='The board\'s Jira project ("SCRUM"). Optional; with it, the project\'s '
+                    "questions cover that Jira project before the board has been ingested.",
+    )
 
 
 def _connection():
@@ -208,7 +213,8 @@ def add_board(project_id: int, request: BoardAdd) -> Project:
     """Add a Jira board to a project. It may not be ingested yet: the reference is loose."""
     def add(cur):
         _project(cur, project_id)
-        projects_store.add_board(cur, project_id, request.site, request.board_jira_id)
+        projects_store.add_board(cur, project_id, request.site, request.board_jira_id,
+                                 request.jira_project_key)
         return _project(cur, project_id)
 
     return _run(add)

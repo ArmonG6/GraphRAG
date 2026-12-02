@@ -101,10 +101,15 @@ export function removeRepository(projectId: number, fullName: string): Promise<P
   );
 }
 
-export function addBoard(projectId: number, site: string, boardJiraId: number): Promise<Project> {
+export function addBoard(
+  projectId: number,
+  site: string,
+  boardJiraId: number,
+  jiraProjectKey?: string,
+): Promise<Project> {
   return call<Project>(`/projects/${projectId}/boards`, {
     method: "POST",
-    body: JSON.stringify({ site, board_jira_id: boardJiraId }),
+    body: JSON.stringify({ site, board_jira_id: boardJiraId, jira_project_key: jiraProjectKey }),
   });
 }
 

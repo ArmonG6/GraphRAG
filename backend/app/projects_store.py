@@ -29,7 +29,8 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
                 FILTER (WHERE pr.full_name IS NOT NULL), '[]') AS repositories,
        coalesce(json_agg(DISTINCT jsonb_build_object(
                     'site', pb.site, 'board_jira_id', pb.board_jira_id,
-                    'name', {board_name}, 'project_key', {board_key}))
+                    'name', {board_name},
+                    'project_key', coalesce({board_key}, pb.jira_project_key)))
                 FILTER (WHERE pb.board_jira_id IS NOT NULL), '[]') AS boards
 FROM projects p
 LEFT JOIN users gu ON gu.id = p.owner_id
@@ -169,17 +170,23 @@ def remove_repository(cur, project_id, full_name):
     return cur.rowcount > 0
 
 
-def add_board(cur, project_id, site, board_jira_id):
+def add_board(cur, project_id, site, board_jira_id, jira_project_key=None):
     """
     Put a Jira board in a project. The board does not have to be ingested: the reference is
-    loose, and the resolved view shows it as nameless until it is.
+    loose, and the resolved view shows it as nameless until it is. `jira_project_key` (e.g.
+    "SCRUM") is optional, and lets the project's questions cover that Jira project before the
+    board itself has been ingested.
     """
+    key = (jira_project_key or "").strip().upper() or None
     cur.execute(
         """
-        INSERT INTO project_jira_boards (project_id, site, board_jira_id) VALUES (%s, %s, %s)
-        ON CONFLICT DO NOTHING
+        INSERT INTO project_jira_boards (project_id, site, board_jira_id, jira_project_key)
+        VALUES (%s, %s, %s, %s)
+        ON CONFLICT (project_id, site, board_jira_id) DO UPDATE
+            SET jira_project_key = COALESCE(EXCLUDED.jira_project_key,
+                                            project_jira_boards.jira_project_key)
         """,
-        (project_id, site, board_jira_id),
+        (project_id, site, board_jira_id, key),
     )
     return cur.rowcount > 0
 
@@ -220,6 +227,18 @@ def project_scope(cur, project_id):
             [project_id],
         )
         projects = [row[0] for row in cur.fetchall()]
+    # A board names its Jira project directly when the person adding it said so; that is what
+    # makes the project's questions cover Jira before the board has been ingested.
+    cur.execute(
+        """
+        SELECT DISTINCT site || '/' || upper(jira_project_key)
+        FROM project_jira_boards
+        WHERE project_id = %s AND jira_project_key IS NOT NULL
+        ORDER BY 1
+        """,
+        [project_id],
+    )
+    projects = sorted(set(projects) | {row[0] for row in cur.fetchall()})
     return {"repos": repos, "jira_projects": projects}
 
 

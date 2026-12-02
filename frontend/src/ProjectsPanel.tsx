@@ -14,6 +14,7 @@ import {
   type Project,
 } from "./api/projects";
 import type { Session } from "./api/session";
+import { parseSiteInput } from "./api/sources";
 
 /**
  * The Projects screen: create a workspace, and put repositories and Jira boards in it.
@@ -32,6 +33,11 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
   const [repoUrl, setRepoUrl] = useState("");
+  // A board can be added before it is ingested: its id is the number in the board's URL.
+  const [boardSite, setBoardSite] = useState("");
+  const [boardId, setBoardId] = useState("");
+  // Optional, and what makes the project's questions cover Jira before the board is ingested.
+  const [boardKey, setBoardKey] = useState("");
   // While any repository is still being ingested, the panel asks again so the state settles.
   const ingesting = projects?.some((project) => project.repositories.some((repo) => !repo.ingested)) ?? false;
 
@@ -236,7 +242,8 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                   {project.boards.length === 0 && <span className="field-hint">none</span>}
                   {project.boards.map((board) => (
                     <span key={`${board.site}|${board.board_jira_id}`} className="chip">
-                      {board.name ?? `${board.site} board ${board.board_jira_id} (not ingested)`}
+                      {board.name ?? `${board.site} board ${board.board_jira_id}`}
+                      {board.project_key ? ` · ${board.project_key}` : " (not ingested)"}
                       <button
                         type="button"
                         onClick={() => void run(() => removeBoard(project.id, board.site, board.board_jira_id))}
@@ -246,6 +253,59 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                       </button>
                     </span>
                   ))}
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const site = parseSiteInput(boardSite);
+                      if ("error" in site) {
+                        setError(site.error);
+                        return;
+                      }
+                      const id = Number(boardId.trim());
+                      if (!Number.isInteger(id) || id < 1) {
+                        setError("A board id is the number in the board's URL, like …/boards/1.");
+                        return;
+                      }
+                      setError(null);
+                      const key = boardKey.trim().toUpperCase();
+                      setBoardSite("");
+                      setBoardId("");
+                      setBoardKey("");
+                      void run(() => addBoard(project.id, site.site, id, key || undefined));
+                    }}
+                  >
+                    <input
+                      value={boardSite}
+                      onChange={(event) => setBoardSite(event.target.value)}
+                      placeholder="acme.atlassian.net"
+                      aria-label={`Jira site for a new board in ${project.name}`}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <input
+                      value={boardId}
+                      onChange={(event) => setBoardId(event.target.value)}
+                      placeholder="board id"
+                      inputMode="numeric"
+                      aria-label={`Board id for a new board in ${project.name}`}
+                      autoComplete="off"
+                    />
+                    <input
+                      value={boardKey}
+                      onChange={(event) => setBoardKey(event.target.value)}
+                      placeholder="project key (SCRUM)"
+                      aria-label={`Jira project key for a new board in ${project.name}`}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <button type="submit" className="button-secondary" disabled={busy || !boardSite.trim() || !boardId.trim()}>
+                      Add board
+                    </button>
+                    <span className="field-hint">
+                      The board id is the number in the board URL (…/boards/1). The project key is
+                      optional: with it, questions about this project cover that Jira project now.
+                    </span>
+                  </form>
                   {freeBoards(project).length > 0 && (
                     <select
                       aria-label={`Add a Jira board to ${project.name}`}

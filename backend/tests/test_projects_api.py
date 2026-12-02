@@ -155,12 +155,21 @@ def test_an_unknown_project_is_a_404(client, monkeypatch):
 
 def test_adding_a_board_returns_the_updated_project(client, monkeypatch):
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
-    monkeypatch.setattr(projects_store, "add_board", lambda cur, pid, site, board: True)
+    seen = {}
 
-    res = client.post("/projects/1/boards", json={"site": "acme.atlassian.net", "board_jira_id": 1})
+    def add_board(cur, pid, site, board, key=None):
+        seen.update(site=site, board=board, key=key)
+        return True
+
+    monkeypatch.setattr(projects_store, "add_board", add_board)
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1,
+                            "jira_project_key": "scrum"})
 
     assert res.status_code == 201
     assert res.json()["boards"][0]["site"] == "acme.atlassian.net"
+    assert seen == {"site": "acme.atlassian.net", "board": 1, "key": "scrum"}
 
 
 def test_deleting_a_project_answers_204(client, monkeypatch):
