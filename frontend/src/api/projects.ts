@@ -21,6 +21,9 @@ export interface ProjectRepository {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
+  /** Commits ingested for this repository, and how many already have a summary. */
+  commits?: number;
+  summarized?: number;
   /** The ingestion running right now, if any: its status, start, and last printed line. */
   job?: IngestJob | null;
 }
@@ -37,6 +40,9 @@ export interface ProjectBoard {
   last_synced_at: string | null;
   /** Why the last ingestion failed, if it did. */
   last_error: string | null;
+  /** Commits ingested for this repository, and how many already have a summary. */
+  commits?: number;
+  summarized?: number;
   /** The ingestion running right now, if any: its status, start, and last printed line. */
   job?: IngestJob | null;
 }
@@ -121,6 +127,14 @@ export function addRepository(
     method: "POST",
     body: JSON.stringify({ url }),
   });
+}
+
+/** Write the summaries and vectors this repository is missing; no re-ingest. */
+export function enrichRepository(projectId: number, fullName: string): Promise<Project> {
+  return call<Project>(
+    `/projects/${projectId}/repositories/enrich?full_name=${encodeURIComponent(fullName)}`,
+    { method: "POST" },
+  );
 }
 
 /** A date this many years back, as YYYY-MM-DD: a sane default history for a big repository. */

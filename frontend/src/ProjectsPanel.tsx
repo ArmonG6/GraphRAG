@@ -6,6 +6,7 @@ import {
   availableSources,
   createProject,
   deleteProject,
+  enrichRepository,
   listProjects,
   removeBoard,
   removeRepository,
@@ -49,7 +50,7 @@ export default function ProjectsPanel({
   const ingesting =
     projects?.some(
       (project) =>
-        project.repositories.some(pending) ||
+        project.repositories.some((repo) => pending(repo) || running(repo)) ||
         project.boards.some((board) => board.project_key !== null && pending(board)),
     ) ?? false;
 
@@ -117,6 +118,8 @@ export default function ProjectsPanel({
     ingested: boolean;
     last_error: string | null;
     last_synced_at: string | null;
+    commits?: number;
+    summarized?: number;
     job?: { status: string; started_at: string; line: string | null } | null;
   };
 
@@ -259,6 +262,18 @@ export default function ProjectsPanel({
                   {project.repositories.map((repo) => (
                     <span key={repo.full_name} className="chip" title={stateTitle(repo)}>
                       {repo.full_name} · {stateOf(repo)}
+                      {repo.commits ? ` · ${repo.summarized ?? 0}/${repo.commits} summarised` : ""}
+                      {repo.commits !== undefined &&
+                        (repo.summarized ?? 0) < repo.commits &&
+                        !running(repo) && (
+                          <button
+                            type="button"
+                            title="Write the summaries and vectors this repository is missing"
+                            onClick={() => void run(() => enrichRepository(project.id, repo.full_name))}
+                          >
+                            summarise
+                          </button>
+                        )}
                       <button
                         type="button"
                         onClick={() => void run(() => removeRepository(project.id, repo.full_name))}

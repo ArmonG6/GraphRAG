@@ -288,6 +288,41 @@ def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True,
     return _run(add)
 
 
+@router.post("/{project_id}/repositories/enrich", response_model=Project, status_code=202)
+def enrich_repository(project_id: int, full_name: str) -> Project:
+    """
+    Write the summaries and vectors a repository is missing, without re-ingesting it.
+
+    Enrichment is idempotent and independent of the ingest: it fills the rows that have no
+    summary yet, so it can run at any time and resume where it stopped. `enrich.py` works
+    through every commit still waiting, across repositories.
+    """
+    from ingestion import sources
+
+    started = {}
+
+    def start(cur):
+        _project(cur, project_id)
+        cur.execute(
+            "SELECT id FROM sources WHERE kind = 'github' AND lower(external_id) = lower(%s)",
+            (full_name,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{full_name} is not a source yet; add it to the project first.",
+            )
+        try:
+            ingestions.start(row[0], "github", sources.github_id(full_name), enrich_only=True)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        started["id"] = row[0]
+        return _project(cur, project_id)
+
+    return _run(start)
+
+
 @router.delete("/{project_id}/repositories", response_model=Project)
 def remove_repository(project_id: int, full_name: str) -> Project:
     """Unlink a repository. Its ingested data is left alone."""

@@ -26,7 +26,9 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
                     'linked', r.id IS NOT NULL,
                     'source_id', s.id,
                     'last_synced_at', s.last_synced_at,
-                    'last_error', s.last_error))
+                    'last_error', s.last_error,
+                    'commits', coalesce(cc.commits, 0),
+                    'summarized', coalesce(cc.summarized, 0)))
                 FILTER (WHERE pr.full_name IS NOT NULL), '[]') AS repositories,
        coalesce(json_agg(DISTINCT jsonb_build_object(
                     'site', pb.site, 'board_jira_id', pb.board_jira_id,
@@ -42,6 +44,10 @@ FROM projects p
 LEFT JOIN users gu ON gu.id = p.owner_id
 LEFT JOIN project_repositories pr ON pr.project_id = p.id
 LEFT JOIN repositories r ON r.full_name = pr.full_name
+LEFT JOIN (
+    SELECT repository_id, count(*) AS commits, count(llm_data) AS summarized
+    FROM commits GROUP BY repository_id
+) cc ON cc.repository_id = r.id
 LEFT JOIN sources s ON s.kind = 'github' AND s.external_id = pr.full_name
 LEFT JOIN project_jira_boards pb ON pb.project_id = p.id
 {board_join}

@@ -42,7 +42,8 @@ MAX_RUNNING = 2
 QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
 
 
-def command(kind: str, target: str, *, enrich: bool = False, since: str | None = None) -> list[list[str]]:
+def command(kind: str, target: str, *, enrich: bool = False, since: str | None = None,
+            enrich_only: bool = False) -> list[list[str]]:
     """
     The commands one ingestion runs, in order. `target` is "owner/name" for a repository
     and "<site>/<KEY>" for a Jira project.
@@ -54,6 +55,18 @@ def command(kind: str, target: str, *, enrich: bool = False, since: str | None =
     which `run.py` does not do on its own.
     """
     python = sys.executable
+    if kind == "github" and enrich_only:
+        # Everything the data is missing, without touching the ingest: summaries for commits
+        # and pull requests, their vectors, then the projection and the scores.
+        steps = [
+            [python, "ingestion/enrich.py"],
+            [python, "ingestion/summarize_prs.py"],
+            [python, "-m", "ingestion.embed_summaries"],
+        ]
+        if os.environ.get("NEO4J_URI"):
+            steps.append([python, "ingestion/sync_github_graph.py"])
+            steps.append([python, "ingestion/expertise.py"])
+        return steps
     if kind == "github":
         ingest = [python, "ingestion/run.py", "--source", "github", "--repo", target]
         if not enrich:
@@ -139,7 +152,7 @@ class JobRunner:
 
     # -- writing ------------------------------------------------------------------
     def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False,
-              since: str | None = None) -> Job:
+              since: str | None = None, enrich_only: bool = False) -> Job:
         """
         Start one ingestion, or raise ValueError when it cannot start: the same source is
         already being ingested, or too many are running.
@@ -156,7 +169,9 @@ class JobRunner:
             self._jobs[source_id] = job
 
         thread = threading.Thread(
-            target=self._work, args=(job, command(kind, target, enrich=enrich, since=since)), daemon=True,
+            target=self._work,
+            args=(job, command(kind, target, enrich=enrich, since=since, enrich_only=enrich_only)),
+            daemon=True,
             name=f"ingest-{source_id}",
         )
         thread.start()

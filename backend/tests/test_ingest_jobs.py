@@ -421,3 +421,16 @@ def test_a_streamed_step_that_fails_keeps_its_last_words():
 
     assert job.status == FAILED
     assert job.error == "FATAL: repository not found"
+
+
+def test_enriching_alone_does_not_re_ingest(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command("github", "a/b", enrich_only=True)
+
+    assert [step[1] for step in steps] == [
+        "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+        "ingestion/sync_github_graph.py", "ingestion/expertise.py",
+    ]
+    assert not any("run.py" in step for step in steps)       # no clone, no walk

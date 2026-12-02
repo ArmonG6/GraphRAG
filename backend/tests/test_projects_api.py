@@ -336,3 +336,44 @@ def test_a_running_job_reports_its_last_line(client, monkeypatch):
 
     assert repo["job"] == {"status": "running", "started_at": "2026-12-02T10:00:00+00:00",
                            "line": "  ...25 commits"}
+
+
+def test_a_repository_that_is_already_added_can_be_enriched_later(client, monkeypatch):
+    """Enrichment is independent of the ingest, so it can run any time afterwards."""
+    started = []
+
+    class SourceCursor(FakeCursor):
+        def fetchone(self):
+            return (12,)  # the source row for that repository
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return SourceCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, **kwargs:
+                        started.append((source_id, kind, target, kwargs)))
+
+    res = client.post("/projects/1/repositories/enrich?full_name=ArmonG6/GraphRAG")
+
+    assert res.status_code == 202
+    assert started == [(12, "github", "ArmonG6/GraphRAG", {"enrich_only": True})]
+
+
+def test_enriching_something_that_was_never_added_is_a_422(client, monkeypatch):
+    class EmptyCursor(FakeCursor):
+        def fetchone(self):
+            return None
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return EmptyCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects/1/repositories/enrich?full_name=nobody/nothing")
+
+    assert res.status_code == 422
