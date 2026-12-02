@@ -109,11 +109,25 @@ export function deleteProject(id: number): Promise<void> {
  * `enrich` also writes an LLM summary per commit/PR and embeds them (topic search needs
  * that); it costs one model call per item, so a quick look can turn it off.
  */
-export function addRepository(projectId: number, url: string, enrich = true): Promise<Project> {
-  return call<Project>(`/projects/${projectId}/repositories?enrich=${enrich}`, {
+export function addRepository(
+  projectId: number,
+  url: string,
+  enrich = true,
+  since?: string,
+): Promise<Project> {
+  const query = new URLSearchParams({ enrich: String(enrich) });
+  if (since) query.set("since", since);
+  return call<Project>(`/projects/${projectId}/repositories?${query}`, {
     method: "POST",
     body: JSON.stringify({ url }),
   });
+}
+
+/** A date this many years back, as YYYY-MM-DD: a sane default history for a big repository. */
+export function yearsAgo(years: number, now = new Date()): string {
+  const then = new Date(now);
+  then.setFullYear(then.getFullYear() - years);
+  return then.toISOString().slice(0, 10);
 }
 
 export function removeRepository(projectId: number, fullName: string): Promise<Project> {

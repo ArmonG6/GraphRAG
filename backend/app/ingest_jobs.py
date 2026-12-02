@@ -42,7 +42,7 @@ MAX_RUNNING = 2
 QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
 
 
-def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
+def command(kind: str, target: str, *, enrich: bool = False, since: str | None = None) -> list[list[str]]:
     """
     The commands one ingestion runs, in order. `target` is "owner/name" for a repository
     and "<site>/<KEY>" for a Jira project.
@@ -58,6 +58,9 @@ def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
         ingest = [python, "ingestion/run.py", "--source", "github", "--repo", target]
         if not enrich:
             ingest.append("--skip-enrich")
+        if since:
+            # A big repository is not a demo target: bound the history up front.
+            ingest += ["--since", since]
         steps = [ingest]
         if enrich:
             # run.py summarizes commits; pull requests and the vectors that search uses are
@@ -135,7 +138,8 @@ class JobRunner:
             return sum(1 for job in self._jobs.values() if job.status in (QUEUED, RUNNING))
 
     # -- writing ------------------------------------------------------------------
-    def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False) -> Job:
+    def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False,
+              since: str | None = None) -> Job:
         """
         Start one ingestion, or raise ValueError when it cannot start: the same source is
         already being ingested, or too many are running.
@@ -152,7 +156,7 @@ class JobRunner:
             self._jobs[source_id] = job
 
         thread = threading.Thread(
-            target=self._work, args=(job, command(kind, target, enrich=enrich)), daemon=True,
+            target=self._work, args=(job, command(kind, target, enrich=enrich, since=since)), daemon=True,
             name=f"ingest-{source_id}",
         )
         thread.start()

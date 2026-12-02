@@ -127,7 +127,8 @@ def test_adding_a_repository_by_link_starts_its_ingestion(client, monkeypatch):
     monkeypatch.setattr(projects_store, "add_repository",
                         lambda cur, pid, full_name: linked.append((pid, full_name)))
     monkeypatch.setattr(projects_api.ingestions, "start",
-                        lambda source_id, kind, target, enrich=True: started.append((kind, target, enrich)))
+                        lambda source_id, kind, target, enrich=True, since=None:
+                        started.append((kind, target, enrich, since)))
 
     res = client.post("/projects/1/repositories",
                       json={"url": "https://github.com/ArmonG6/GraphRAG"})
@@ -135,7 +136,7 @@ def test_adding_a_repository_by_link_starts_its_ingestion(client, monkeypatch):
     assert res.status_code == 201
     assert linked == [(1, "ArmonG6/GraphRAG")]        # the URL is normalised
     # Summaries and embeddings are what topic search needs, so they are the default.
-    assert started == [("github", "ArmonG6/GraphRAG", True)]
+    assert started == [("github", "ArmonG6/GraphRAG", True, None)]
 
 
 def test_enriching_can_be_skipped_for_a_quick_look(client, monkeypatch):
@@ -143,11 +144,31 @@ def test_enriching_can_be_skipped_for_a_quick_look(client, monkeypatch):
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
     monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
     monkeypatch.setattr(projects_api.ingestions, "start",
-                        lambda source_id, kind, target, enrich=True: started.append(enrich))
+                        lambda source_id, kind, target, enrich=True, since=None: started.append(enrich))
 
     client.post("/projects/1/repositories?enrich=false", json={"url": "acme/shop"})
 
     assert started == [False]
+
+
+def test_a_history_bound_is_passed_on(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, enrich=True, since=None:
+                        started.append(since))
+
+    client.post("/projects/1/repositories?since=2023-12-02", json={"url": "acme/shop"})
+    assert started == ["2023-12-02"]
+
+
+def test_a_bad_history_bound_is_a_422(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects/1/repositories?since=last-year", json={"url": "acme/shop"})
+
+    assert res.status_code == 422
 
 
 def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):

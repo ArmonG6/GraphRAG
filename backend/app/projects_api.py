@@ -234,7 +234,8 @@ def delete_project(project_id: int) -> None:
 
 
 @router.post("/{project_id}/repositories", response_model=Project, status_code=201)
-def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True) -> Project:
+def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True,
+                   since: str | None = None) -> Project:
     """
     Put a repository in a project and start ingesting it.
 
@@ -245,8 +246,20 @@ def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True)
     `enrich=true` (the default) also writes an LLM summary per commit and pull request and
     embeds them, which is what topic search needs — at the cost of one model call per item.
     Pass `enrich=false` for a quick look at a repository you do not intend to ask about.
+
+    `since=YYYY-MM-DD` bounds how far back the ingestion goes. A repository with tens of
+    thousands of commits is not a demo target, so the UI sends a date three years back.
     """
     from ingestion import sources
+
+    if since:
+        from datetime import date
+
+        try:
+            date.fromisoformat(since)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="since must be YYYY-MM-DD.")
+        since = date.fromisoformat(since).isoformat()
 
     def add(cur):
         _project(cur, project_id)
@@ -267,7 +280,7 @@ def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True)
         )
         source_id = cur.fetchone()[0]
         try:
-            ingestions.start(source_id, "github", full_name, enrich=enrich)
+            ingestions.start(source_id, "github", full_name, enrich=enrich, since=since)
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)

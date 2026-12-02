@@ -37,6 +37,16 @@ def test_a_repository_ingest_skips_the_llm_unless_asked(monkeypatch):
     assert len(plain) == 1
 
 
+def test_a_repository_can_be_bounded_to_a_date(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    steps = ingest_jobs.command("github", "smogon/pokemon-showdown", since="2023-12-02")
+
+    assert steps[0][-2:] == ["--since", "2023-12-02"]
+    assert "--since" not in ingest_jobs.command("github", "a/b")[0]
+
+
 def test_a_jira_project_ingest_names_the_site_and_the_project(monkeypatch):
     from app import ingest_jobs
 

@@ -10,6 +10,7 @@ import {
   removeBoard,
   removeRepository,
   slugFrom,
+  yearsAgo,
   type AvailableSources,
   type Project,
 } from "./api/projects";
@@ -37,6 +38,8 @@ export default function ProjectsPanel({
   const [repoUrl, setRepoUrl] = useState("");
   // On by default: without summaries and embeddings, "what changed about X" finds nothing.
   const [repoEnrich, setRepoEnrich] = useState(true);
+  // Three years is enough history to answer from, and keeps a huge repository tractable.
+  const [repoSince, setRepoSince] = useState(yearsAgo(3));
   // A board can be added before it is ingested: its id is the number in the board's URL.
   const [boardSite, setBoardSite] = useState("");
   const [boardId, setBoardId] = useState("");
@@ -271,7 +274,7 @@ export default function ProjectsPanel({
                       const url = repoUrl.trim();
                       if (!url) return;
                       setRepoUrl("");
-                      void run(() => addRepository(project.id, url, repoEnrich));
+                      void run(() => addRepository(project.id, url, repoEnrich, repoSince));
                     }}
                   >
                     <input
@@ -282,6 +285,16 @@ export default function ProjectsPanel({
                       autoComplete="off"
                       spellCheck={false}
                     />
+                    <label className="field-hint">
+                      since{" "}
+                      <input
+                        type="date"
+                        value={repoSince}
+                        onChange={(event) => setRepoSince(event.target.value)}
+                        aria-label={`Only history since a date, for a new repository in ${project.name}`}
+                      />{" "}
+                      (blank = all history)
+                    </label>
                     <label className="field-hint">
                       <input
                         type="checkbox"
