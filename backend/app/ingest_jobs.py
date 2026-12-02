@@ -158,12 +158,16 @@ class JobRunner:
 
     def _work(self, job: Job, steps: list[list[str]]) -> None:
         job.status = RUNNING
+        # The ingestion scripts import app.* and retrieval.*, which live in backend/ — but a
+        # script launched as "python ingestion/x.py" puts ingestion/ on sys.path, not backend/.
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (str(BACKEND_DIR), env.get("PYTHONPATH")) if part
+        )
         try:
             for step in steps:
                 job.add_line("$ " + " ".join(step))
-                result = self._run(
-                    step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=os.environ.copy(),
-                )
+                result = self._run(step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=env)
                 for line in (result.stdout or "").splitlines():
                     job.add_line(line)
                 for line in (result.stderr or "").splitlines():

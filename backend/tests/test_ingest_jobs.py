@@ -123,6 +123,20 @@ def test_a_job_records_what_the_ingestion_printed():
     assert seen and seen[0][1].endswith("backend")  # run from backend/, like the scripts expect
 
 
+def test_the_ingestion_can_import_app_and_retrieval():
+    """summarize_prs/embed_summaries/expertise import app.*; a script run from ingestion/ cannot."""
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return result()
+
+    wait_for(JobRunner(run=run).start(11, "github", "acme/shop"))
+
+    assert seen["cwd"].endswith("backend")
+    assert seen["env"]["PYTHONPATH"].split(":")[0].endswith("backend")
+
+
 def test_a_failed_step_stops_the_job_and_keeps_the_reason():
     calls = []
 
