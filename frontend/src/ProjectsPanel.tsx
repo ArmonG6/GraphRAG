@@ -23,7 +23,9 @@ import { parseSiteInput } from "./api/sources";
  * this component can each be replaced without touching the others. It reuses the classes the
  * add-source dialog already uses, so it adds no CSS of its own.
  */
-export default function ProjectsPanel({ session, onClose }: { session: Session; onClose: () => void }) {
+export default function ProjectsPanel({
+  session, selectedId, onClose,
+}: { session: Session; selectedId: number | null; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [available, setAvailable] = useState<AvailableSources | null>(null);
@@ -39,7 +41,12 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
   // Optional, and what makes the project's questions cover Jira before the board is ingested.
   const [boardKey, setBoardKey] = useState("");
   // While any repository is still being ingested, the panel asks again so the state settles.
-  const ingesting = projects?.some((project) => project.repositories.some((repo) => !repo.ingested)) ?? false;
+  const ingesting =
+    projects?.some(
+      (project) =>
+        project.repositories.some((repo) => !repo.ingested && !repo.last_error) ||
+        project.boards.some((board) => board.project_key !== null && !board.ingested && !board.last_error),
+    ) ?? false;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -101,11 +108,20 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
     return (available?.repositories ?? []).filter((repo) => !taken.has(repo.full_name));
   }
 
-  /** "ingested", "ingesting…" or "failed", for a linked repository. */
-  function repoState(repo: Project["repositories"][number]): string {
-    if (repo.ingested) return repo.last_error ? `synced, last run failed: ${repo.last_error}` : "ingested";
-    if (repo.last_error) return `failed: ${repo.last_error}`;
-    return "ingesting…";
+  /** "ingested", "ingesting…", "FAILED" or "MISSING" for a repository or a board. */
+  function stateOf(item: { ingested: boolean; last_error: string | null }): string {
+    if (item.last_error) return "FAILED";
+    return item.ingested ? "ingested" : "ingesting…";
+  }
+
+  function stateTitle(item: { last_error: string | null; last_synced_at: string | null }): string {
+    if (item.last_error) return item.last_error;
+    return item.last_synced_at ? `synced ${item.last_synced_at}` : "not finished yet";
+  }
+
+  /** Anything whose ingestion has neither finished nor failed: poll while there is one. */
+  function pending(item: { ingested: boolean; last_error: string | null }): boolean {
+    return !item.ingested && !item.last_error;
   }
 
   /** The boards not already in this project ("site|id" is how a board is identified). */
@@ -183,11 +199,18 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
           <ul className="projects-list">
             {projects.map((project) => (
               <li key={project.id} className="projects-item">
+                <details open={project.id === projects[0]?.id}>
+                  <summary className="projects-head">
+                    <strong>{project.name}</strong>{" "}
+                    <span className="field-hint">
+                      {project.slug} · {project.repositories.length} repo
+                      {project.repositories.length === 1 ? "" : "s"} · {project.boards.length} board
+                      {project.boards.length === 1 ? "" : "s"}
+                      {project.id === selectedId ? " · selected" : ""}
+                    </span>
+                  </summary>
                 <div className="projects-head">
-                  <strong>{project.name}</strong>{" "}
-                  <span className="field-hint">
-                    {project.slug} · {project.owner_login ?? project.owner_email}
-                  </span>
+                  <span className="field-hint">{project.owner_login ?? project.owner_email}</span>
                   <button
                     type="button"
                     className="button-secondary"
@@ -203,8 +226,8 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                   <span className="field-hint">Repositories:</span>{" "}
                   {project.repositories.length === 0 && <span className="field-hint">none</span>}
                   {project.repositories.map((repo) => (
-                    <span key={repo.full_name} className="chip" title={repoState(repo)}>
-                      {repo.full_name} · {repoState(repo)}
+                    <span key={repo.full_name} className="chip" title={stateTitle(repo)}>
+                      {repo.full_name} · {stateOf(repo)}
                       <button
                         type="button"
                         onClick={() => void run(() => removeRepository(project.id, repo.full_name))}
@@ -241,9 +264,11 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                   <span className="field-hint">Jira boards:</span>{" "}
                   {project.boards.length === 0 && <span className="field-hint">none</span>}
                   {project.boards.map((board) => (
-                    <span key={`${board.site}|${board.board_jira_id}`} className="chip">
+                    <span key={`${board.site}|${board.board_jira_id}`} className="chip" title={stateTitle(board)}>
                       {board.name ?? `${board.site} board ${board.board_jira_id}`}
-                      {board.project_key ? ` · ${board.project_key}` : " (not ingested)"}
+                      {board.project_key ? ` · ${board.project_key}` : " · MISSING project key"}
+                      {" · "}
+                      {board.project_key ? stateOf(board) : "MISSING"}
                       <button
                         type="button"
                         onClick={() => void run(() => removeBoard(project.id, board.site, board.board_jira_id))}
@@ -325,6 +350,7 @@ export default function ProjectsPanel({ session, onClose }: { session: Session; 
                     </select>
                   )}
                 </div>
+                </details>
               </li>
             ))}
           </ul>

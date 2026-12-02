@@ -583,6 +583,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       {projectsOpen && (
         <ProjectsPanel
           session={session}
+          selectedId={projectId}
           onClose={() => {
             setProjectsOpen(false);
             void refreshProjects();

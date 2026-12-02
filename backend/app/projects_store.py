@@ -30,7 +30,11 @@ SELECT p.id, p.slug, p.name, p.description, p.owner_email, p.owner_id,
        coalesce(json_agg(DISTINCT jsonb_build_object(
                     'site', pb.site, 'board_jira_id', pb.board_jira_id,
                     'name', {board_name},
-                    'project_key', coalesce({board_key}, pb.jira_project_key)))
+                    'project_key', coalesce({board_key}, pb.jira_project_key),
+                    -- "ingested" means its Jira project's ingestion finished, like a repository.
+                    'ingested', js.last_synced_at IS NOT NULL,
+                    'last_synced_at', js.last_synced_at,
+                    'last_error', js.last_error))
                 FILTER (WHERE pb.board_jira_id IS NOT NULL), '[]') AS boards
 FROM projects p
 LEFT JOIN users gu ON gu.id = p.owner_id
@@ -39,6 +43,10 @@ LEFT JOIN repositories r ON r.full_name = pr.full_name
 LEFT JOIN sources s ON s.kind = 'github' AND s.external_id = pr.full_name
 LEFT JOIN project_jira_boards pb ON pb.project_id = p.id
 {board_join}
+-- after the resolved view: this join reads its alias for the project key
+LEFT JOIN sources js
+       ON js.kind = 'jira'
+      AND js.external_id = pb.site || '/' || coalesce({board_key}, pb.jira_project_key)
 {where}
 GROUP BY p.id, gu.login
 ORDER BY p.created_at, p.id

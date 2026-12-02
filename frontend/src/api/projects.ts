@@ -20,7 +20,13 @@ export interface ProjectBoard {
   board_jira_id: number;
   /** The board's name once it has been ingested; null while it has not. */
   name: string | null;
+  /** The Jira project it belongs to ("SCRUM"), from the board or given when it was added. */
   project_key: string | null;
+  /** True once that Jira project's ingestion finished. */
+  ingested: boolean;
+  last_synced_at: string | null;
+  /** Why the last ingestion failed, if it did. */
+  last_error: string | null;
 }
 
 export interface Project {

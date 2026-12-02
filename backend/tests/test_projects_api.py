@@ -16,6 +16,17 @@ PROJECT = {
 
 
 class FakeCursor:
+    """Enough of a cursor for the transport tests: they patch the store, not the SQL."""
+
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, sql, params=None):
+        self.statements.append(" ".join(sql.split()))
+
+    def fetchone(self):
+        return (42,)  # the id an INSERT ... RETURNING would give back
+
     def __enter__(self):
         return self
 
@@ -153,23 +164,42 @@ def test_an_unknown_project_is_a_404(client, monkeypatch):
                        json={"site": "a.test", "board_jira_id": 1}).status_code == 404
 
 
-def test_adding_a_board_returns_the_updated_project(client, monkeypatch):
+def test_adding_a_board_checks_the_project_and_starts_its_ingestion(client, monkeypatch):
+    """A board is only added if its Jira project exists, and adding it ingests that project."""
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
-    seen = {}
-
-    def add_board(cur, pid, site, board, key=None):
-        seen.update(site=site, board=board, key=key)
-        return True
-
-    monkeypatch.setattr(projects_store, "add_board", add_board)
+    monkeypatch.setattr(projects_api, "validate_jira_project", lambda host, key: "acme.atlassian.net")
+    started, linked = [], []
+    monkeypatch.setattr(projects_store, "add_board",
+                        lambda cur, pid, site, board, key=None: linked.append((site, board, key)))
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target: started.append((kind, target)))
 
     res = client.post("/projects/1/boards",
                       json={"site": "acme.atlassian.net", "board_jira_id": 1,
                             "jira_project_key": "scrum"})
 
     assert res.status_code == 201
-    assert res.json()["boards"][0]["site"] == "acme.atlassian.net"
-    assert seen == {"site": "acme.atlassian.net", "board": 1, "key": "scrum"}
+    assert linked == [("acme.atlassian.net", 1, "SCRUM")]   # the key is normalised
+    assert started == [("jira", "acme.atlassian.net/SCRUM")]
+
+
+def test_a_board_whose_project_does_not_exist_is_refused(client, monkeypatch):
+    """Otherwise a typo would be stored and the ingestion would "succeed" with nothing."""
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    def missing(host, key):
+        raise HTTPException(status_code=422, detail=f"Jira project {key} was not found on {host}.")
+
+    monkeypatch.setattr(projects_api, "validate_jira_project", missing)
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1,
+                            "jira_project_key": "NOPE"})
+
+    assert res.status_code == 422
+    assert "was not found" in res.json()["detail"]
 
 
 def test_deleting_a_project_answers_204(client, monkeypatch):
