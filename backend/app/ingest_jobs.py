@@ -170,6 +170,9 @@ class JobRunner:
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(BACKEND_DIR), env.get("PYTHONPATH")) if part
         )
+        # A pipe makes Python block-buffer its output: without this, the script's progress
+        # sits in an 8 KB buffer and the stream arrives in bursts, or not at all until it ends.
+        env["PYTHONUNBUFFERED"] = "1"
         try:
             for step in steps:
                 job.add_line("$ " + " ".join(step))
