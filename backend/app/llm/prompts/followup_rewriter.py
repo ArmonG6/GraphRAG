@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from app.llm.context_assembly import TAG_PATTERN
+from app.llm.llm_provider import raise_if_unavailable
 
 log = logging.getLogger(__name__)
 
@@ -173,13 +174,13 @@ def build_messages(question: str, turns: Sequence[Turn]) -> list[BaseMessage]:
 
 
 def rewrite_followup(question: str, history: Sequence[Turn], llm: BaseChatModel) -> str:
-    """`question` rewritten to stand on its own, using the chat so far. Never raises.
+    """`question` rewritten to stand on its own, using the chat so far.
 
     With no earlier turns (the first question of a chat) the LLM is not called and the
     question comes back as it is. So it does when the LLM judges that the question doesn't
-    point back to the conversation, whatever rewrite it wrote. If the LLM fails or returns
-    nothing, the question also comes back as it is: the answer is then no worse than without
-    the history.
+    point back to the conversation, whatever rewrite it wrote. If the LLM's answer cannot be
+    read, or is empty, the question also comes back as it is: the answer is then no worse
+    than without the history. A call that fails outright raises ModelUnavailable.
     """
     question = question.strip()
     turns = recent_turns(history)
@@ -188,7 +189,8 @@ def rewrite_followup(question: str, history: Sequence[Turn], llm: BaseChatModel)
 
     try:
         result = llm.with_structured_output(StandaloneQuestion).invoke(build_messages(question, turns))
-    except Exception:  # noqa: BLE001 -- any LLM/parse failure keeps the question as asked
+    except Exception as error:  # noqa: BLE001 -- an unreadable answer keeps the question as asked
+        raise_if_unavailable(error)
         log.warning("Rewriting the follow-up failed; using it as asked: %r", question, exc_info=True)
         return question
     if not result.points_back:

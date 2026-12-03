@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.llm.llm_output_schemas import QueryPlan
+from app.llm.llm_provider import raise_if_unavailable
 
 log = logging.getLogger(__name__)
 
@@ -146,11 +147,13 @@ def _clean(plan: QueryPlan, question: str) -> QueryPlan:
 
 
 def classify_question(question: str, llm: BaseChatModel) -> QueryPlan:
-    """Classify a user question into a QueryPlan. Never raises.
+    """Classify a user question into a QueryPlan.
 
-    Empty questions are unsupported without calling the LLM. If the LLM call
-    fails or returns invalid data, the error is logged and the question is
-    treated as unsupported, so the user gets a polite answer instead of a crash.
+    Empty questions are unsupported without calling the LLM. If the LLM returns data that
+    cannot be read, the error is logged and the question is treated as unsupported, so the
+    user gets a polite answer instead of a crash. If the call itself fails (no network, a
+    refused key, no credit), ModelUnavailable is raised: calling every question unsupported
+    then would hide what is actually wrong.
     """
     question = question.strip()
     if not question:
@@ -159,7 +162,8 @@ def classify_question(question: str, llm: BaseChatModel) -> QueryPlan:
     chain = CLASSIFIER_PROMPT | llm.with_structured_output(QueryPlan)
     try:
         plan = chain.invoke({"question": question})
-    except Exception:  # noqa: BLE001 -- any LLM/parse failure falls back to unsupported
+    except Exception as error:  # noqa: BLE001 -- an unreadable answer falls back to unsupported
+        raise_if_unavailable(error)
         log.warning("Question classification failed; treating as unsupported: %r", question, exc_info=True)
         return QueryPlan(type="unsupported")
     return _clean(plan, question)

@@ -24,6 +24,50 @@ DEFAULT_OPENROUTER_MODEL = "anthropic/claude-haiku-5.5"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
+class ModelUnavailable(RuntimeError):
+    """
+    The call to the model failed: no network, a key it refused, no credit left, a rate limit,
+    or the provider failing. That says nothing about the question, so the pipeline stops and
+    the API reports it, instead of answering around it ("unsupported", an apology).
+    """
+
+
+# What a failed call's HTTP status means for whoever runs the app.
+_STATUS = {
+    401: "The AI model refused the API key (401). Check LLM_API_KEY in backend/.env.",
+    402: "The AI model's account is out of credit (402). Add credit to the OpenRouter key, "
+         "or put another key in backend/.env.",
+    403: "The AI model refused the request (403): the key may not be allowed to use this model.",
+    404: "The AI model was not found (404). Check CHAT_MODEL in backend/.env.",
+    429: "The AI model is limiting requests (429). Wait a moment, then ask again.",
+}
+
+
+def raise_if_unavailable(error: BaseException) -> None:
+    """
+    Raise ModelUnavailable when `error` is a model call that got no answer; return otherwise.
+
+    The model steps catch everything, so that an answer they cannot read degrades gracefully
+    (a question left as asked, "unsupported", no query). They call this first, so a call that
+    never got an answer is reported instead of being mistaken for one of those.
+    """
+    try:
+        import openai  # OpenRouter's client; absent only where the fake model is all there is
+    except ImportError:
+        return
+    if isinstance(error, openai.APIConnectionError):  # timeouts included
+        raise ModelUnavailable(
+            "The AI model could not be reached. Check the network connection, then ask again."
+        ) from error
+    if isinstance(error, openai.APIStatusError):
+        code = error.status_code
+        message = _STATUS.get(code) or (
+            f"The AI model's provider failed ({code}). Try again in a moment." if code >= 500
+            else f"The AI model rejected the request ({code})."
+        )
+        raise ModelUnavailable(message) from error
+
+
 class FakeChatModel(BaseChatModel):
     """A chat model that returns scripted answers instead of thinking.
 
