@@ -28,6 +28,7 @@ import type { ChatTurn, Citation, ProgressStep, ToolCall } from "./api/types";
 import type { Session } from "./api/session";
 import Account from "./Account";
 import AssistantMessage, { LiveAnswer } from "./AssistantMessage";
+import CgiLogo from "./CgiLogo";
 import Icon from "./Icon";
 import { LiveProgress } from "./Progress";
 import ProjectPicker from "./ProjectPicker";
@@ -468,7 +469,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
           >
             <Icon name="sidebar" />
           </button>
-          <div className="logo">CGI</div>
+          <CgiLogo />
           <div className="header-title">
             <h1>Contribution Intelligence</h1>
             <p className="subtitle">Ask who works on what, who knows what, and what changed.</p>

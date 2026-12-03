@@ -118,22 +118,20 @@ textarea {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 20px;
+  /* The logo (53 px, the tallest item) carries its own clear space, so less padding keeps the
+     header the height it had before. */
+  padding: 8px 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
+/* CGI's official logo (CgiLogo.tsx), never redrawn or recoloured. The file already holds the
+   clear space CGI asks for, half the logo's height on every side, so the box is sized as a
+   whole and keeps its proportions: 84 px wide puts the letters at 57 px, over the 50 px minimum. */
 .logo {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 0;
-  background: var(--red);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+  display: block;
+  width: 84px;
+  height: auto;
   flex-shrink: 0;
 }
 
