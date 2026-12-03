@@ -31,10 +31,22 @@ def test_a_repository_ingest_skips_the_llm_unless_asked(monkeypatch):
     plain = ingest_jobs.command("github", "acme/shop")
     enriched = ingest_jobs.command("github", "acme/shop", enrich=True)
 
+    # The ingest never summarises; enrichment is a step of its own (see the phase in the UI).
     assert plain[0][1:] == ["ingestion/run.py", "--source", "github", "--repo", "acme/shop", "--skip-enrich"]
-    assert "--skip-enrich" not in enriched[0]
+    assert enriched[0][1:] == plain[0][1:]
+    assert [step[1] for step in enriched[1:3]] == ["ingestion/enrich.py", "ingestion/summarize_prs.py"]
     # No Neo4j configured: nothing to project to, and no graph step to fail on.
     assert len(plain) == 1
+
+
+def test_a_repository_can_be_bounded_to_a_date(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    steps = ingest_jobs.command("github", "smogon/pokemon-showdown", since="2023-12-02")
+
+    assert steps[0][-2:] == ["--since", "2023-12-02"]
+    assert "--since" not in ingest_jobs.command("github", "a/b")[0]
 
 
 def test_a_jira_project_ingest_names_the_site_and_the_project(monkeypatch):
@@ -84,10 +96,10 @@ def test_enriching_also_summarizes_and_embeds_pull_requests(monkeypatch):
     steps = ingest_jobs.command("github", "a/b", enrich=True)
 
     assert [step[1] for step in steps] == [
-        "ingestion/run.py", "ingestion/summarize_prs.py", "-m", "ingestion/sync_github_graph.py",
-        "ingestion/expertise.py",
+        "ingestion/run.py", "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+        "ingestion/sync_github_graph.py", "ingestion/expertise.py",
     ]
-    assert steps[2][2] == "ingestion.embed_summaries"
+    assert steps[3][2] == "ingestion.embed_summaries"
 
 
 def test_without_neo4j_nothing_is_projected(monkeypatch):
@@ -96,7 +108,9 @@ def test_without_neo4j_nothing_is_projected(monkeypatch):
     monkeypatch.delenv("NEO4J_URI", raising=False)
     steps = ingest_jobs.command("github", "a/b", enrich=True)
 
-    assert [step[1] for step in steps] == ["ingestion/run.py", "ingestion/summarize_prs.py", "-m"]
+    assert [step[1] for step in steps] == [
+        "ingestion/run.py", "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+    ]
 
 
 def test_an_unknown_kind_is_refused():
@@ -121,6 +135,20 @@ def test_a_job_records_what_the_ingestion_printed():
     assert job.finished_at is not None
     assert any("184 commits stored" in line for line in job.lines)
     assert seen and seen[0][1].endswith("backend")  # run from backend/, like the scripts expect
+
+
+def test_the_ingestion_can_import_app_and_retrieval():
+    """summarize_prs/embed_summaries/expertise import app.*; a script run from ingestion/ cannot."""
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return result()
+
+    wait_for(JobRunner(run=run).start(11, "github", "acme/shop"))
+
+    assert seen["cwd"].endswith("backend")
+    assert seen["env"]["PYTHONPATH"].split(":")[0].endswith("backend")
 
 
 def test_a_failed_step_stops_the_job_and_keeps_the_reason():
@@ -355,3 +383,58 @@ def test_the_jobs_endpoint_lists_what_is_running(stub):
 
     assert body["available"] is True
     assert [job["target"] for job in body["jobs"]] == ["acme/shop"]
+
+
+class FakeProcess:
+    """A streamed process: what Popen gives the runner, line by line."""
+
+    def __init__(self, lines, code=0):
+        self.stdout = iter(lines)
+        self._code = code
+        self.kwargs = {}
+
+    def wait(self):
+        return self._code
+
+
+def test_a_step_s_output_appears_as_it_is_printed(capsys):
+    """A clone or a commit walk prints nothing for minutes: each line must land immediately."""
+    seen = []
+
+    def popen(argv, **kwargs):
+        seen.append(kwargs)
+        return FakeProcess(["Repository id 7 stored\n", "  ...25 commits\n", "Done\n"])
+
+    job = wait_for(JobRunner(popen=popen).start(1, "github", "smogon/pokemon-showdown"))
+
+    assert job.status == SUCCEEDED
+    lines = [line for line in job.lines if line.strip()]
+    assert lines[-1] == "Done"
+    assert any("25 commits" in line for line in lines)
+    # and the person watching the API terminal sees them too
+    assert "Repository id 7 stored" in capsys.readouterr().out
+    assert seen[0]["stderr"] is subprocess.STDOUT  # stderr folded into the stream
+    assert seen[0]["text"] is True
+
+
+def test_a_streamed_step_that_fails_keeps_its_last_words():
+    def popen(argv, **kwargs):
+        return FakeProcess(["Ingesting a/b\n", "FATAL: repository not found\n"], code=1)
+
+    job = wait_for(JobRunner(popen=popen).start(2, "github", "a/b"))
+
+    assert job.status == FAILED
+    assert job.error == "FATAL: repository not found"
+
+
+def test_enriching_alone_does_not_re_ingest(monkeypatch):
+    from app import ingest_jobs
+
+    monkeypatch.setenv("NEO4J_URI", "neo4j://example")
+    steps = ingest_jobs.command("github", "a/b", enrich_only=True)
+
+    assert [step[1] for step in steps] == [
+        "ingestion/enrich.py", "ingestion/summarize_prs.py", "-m",
+        "ingestion/sync_github_graph.py", "ingestion/expertise.py",
+    ]
+    assert not any("run.py" in step for step in steps)       # no clone, no walk

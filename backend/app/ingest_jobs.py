@@ -42,7 +42,8 @@ MAX_RUNNING = 2
 QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
 
 
-def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
+def command(kind: str, target: str, *, enrich: bool = False, since: str | None = None,
+            enrich_only: bool = False) -> list[list[str]]:
     """
     The commands one ingestion runs, in order. `target` is "owner/name" for a repository
     and "<site>/<KEY>" for a Jira project.
@@ -54,14 +55,30 @@ def command(kind: str, target: str, *, enrich: bool = False) -> list[list[str]]:
     which `run.py` does not do on its own.
     """
     python = sys.executable
+    if kind == "github" and enrich_only:
+        # Everything the data is missing, without touching the ingest: summaries for commits
+        # and pull requests, their vectors, then the projection and the scores.
+        steps = [
+            [python, "ingestion/enrich.py"],
+            [python, "ingestion/summarize_prs.py"],
+            [python, "-m", "ingestion.embed_summaries"],
+        ]
+        if os.environ.get("NEO4J_URI"):
+            steps.append([python, "ingestion/sync_github_graph.py"])
+            steps.append([python, "ingestion/expertise.py"])
+        return steps
     if kind == "github":
         ingest = [python, "ingestion/run.py", "--source", "github", "--repo", target]
-        if not enrich:
-            ingest.append("--skip-enrich")
+        # Enrichment is always its own step, even when it was asked for with the ingest: run.py
+        # would otherwise summarise inside the same process, where it looks like "ingesting"
+        # and its progress cannot be told apart from the commit walk.
+        ingest.append("--skip-enrich")
+        if since:
+            # A big repository is not a demo target: bound the history up front.
+            ingest += ["--since", since]
         steps = [ingest]
         if enrich:
-            # run.py summarizes commits; pull requests and the vectors that search uses are
-            # separate jobs, and both must land before the graph is projected.
+            steps.append([python, "ingestion/enrich.py"])
             steps.append([python, "ingestion/summarize_prs.py"])
             steps.append([python, "-m", "ingestion.embed_summaries"])
         graph = [python, "ingestion/sync_github_graph.py"]
@@ -89,6 +106,8 @@ class Job:
         self.kind = kind
         self.target = target
         self.status = QUEUED
+        # The step being run ("… ingestion/enrich.py"), so a caller can say what phase it is in.
+        self.step: str | None = None
         self.started_at = dt.datetime.now(dt.timezone.utc).isoformat()
         self.finished_at: str | None = None
         self.error: str | None = None
@@ -113,9 +132,11 @@ class Job:
 class JobRunner:
     """Starts ingestions and remembers how they went. One per API process."""
 
-    def __init__(self, run=subprocess.run):
-        # `run` is injected by tests: no process is started there.
+    def __init__(self, run=None, popen=None):
+        # Tests inject `run` (a whole step at once, no process). Production leaves it None and
+        # streams the step's output line by line, so a long clone or commit walk is visible.
         self._run = run
+        self._popen = popen or subprocess.Popen
         self._jobs: dict[int, Job] = {}
         self._lock = threading.Lock()
 
@@ -133,7 +154,8 @@ class JobRunner:
             return sum(1 for job in self._jobs.values() if job.status in (QUEUED, RUNNING))
 
     # -- writing ------------------------------------------------------------------
-    def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False) -> Job:
+    def start(self, source_id: int, kind: str, target: str, *, enrich: bool = False,
+              since: str | None = None, enrich_only: bool = False) -> Job:
         """
         Start one ingestion, or raise ValueError when it cannot start: the same source is
         already being ingested, or too many are running.
@@ -150,7 +172,9 @@ class JobRunner:
             self._jobs[source_id] = job
 
         thread = threading.Thread(
-            target=self._work, args=(job, command(kind, target, enrich=enrich)), daemon=True,
+            target=self._work,
+            args=(job, command(kind, target, enrich=enrich, since=since, enrich_only=enrich_only)),
+            daemon=True,
             name=f"ingest-{source_id}",
         )
         thread.start()
@@ -158,20 +182,25 @@ class JobRunner:
 
     def _work(self, job: Job, steps: list[list[str]]) -> None:
         job.status = RUNNING
+        # The ingestion scripts import app.* and retrieval.*, which live in backend/ — but a
+        # script launched as "python ingestion/x.py" puts ingestion/ on sys.path, not backend/.
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(
+            part for part in (str(BACKEND_DIR), env.get("PYTHONPATH")) if part
+        )
+        # A pipe makes Python block-buffer its output: without this, the script's progress
+        # sits in an 8 KB buffer and the stream arrives in bursts, or not at all until it ends.
+        env["PYTHONUNBUFFERED"] = "1"
         try:
             for step in steps:
+                job.step = " ".join(step)
                 job.add_line("$ " + " ".join(step))
-                result = self._run(
-                    step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=os.environ.copy(),
-                )
-                for line in (result.stdout or "").splitlines():
-                    job.add_line(line)
-                for line in (result.stderr or "").splitlines():
-                    job.add_line(line)
-                if result.returncode != 0:
+                print(f"[{job.target}] $ {' '.join(step)}", flush=True)
+                returncode, output = self._execute(step, job, env)
+                if returncode != 0:
                     job.status = FAILED
-                    job.error = _last_error(result.stderr or result.stdout) or \
-                        f"{' '.join(step[:3])} exited with {result.returncode}."
+                    job.error = _last_error(output) or \
+                        f"{' '.join(step[:3])} exited with {returncode}."
                     break
             else:
                 job.status = SUCCEEDED
@@ -181,6 +210,28 @@ class JobRunner:
             job.add_line(f"Failed to run: {error}")
         finally:
             job.finished_at = dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+    def _execute(self, step: list[str], job: Job, env: dict) -> tuple[int, str]:
+        """Run one step, collecting its output. Returns (exit code, output)."""
+        if self._run is not None:  # tests: no process
+            result = self._run(step, cwd=str(BACKEND_DIR), capture_output=True, text=True, env=env)
+            output = (result.stdout or "") + (result.stderr or "")
+            for line in output.splitlines():
+                job.add_line(line)
+            return result.returncode, output
+
+        process = self._popen(
+            step, cwd=str(BACKEND_DIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, env=env,
+        )
+        collected = []
+        for line in process.stdout or ():
+            collected.append(line.rstrip())
+            job.add_line(line)
+            if line.strip():
+                print(f"[{job.target}] {line.rstrip()}", flush=True)
+        return process.wait(), "\n".join(collected)
 
 
 def _last_error(output: str) -> str | None:

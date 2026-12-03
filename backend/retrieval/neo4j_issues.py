@@ -281,11 +281,17 @@ def search_issues(
     Without the full-text index (no Jira has been projected into the graph yet) there is
     nothing to find, so the result is empty rather than an error.
     """
+    # Ask what the question names *before* reaching for the graph: a topic with no usable
+    # words and no issue key has nothing to look up, so it must not need a database.
+    keys = issue_keys(topic)
+    query = lucene_query(topic)
+    if limit < 1 or (not keys and not query):
+        return []
+
     driver = driver or get_graph_driver()
     found: list[IssueHit] = []
 
     # An issue the question names by key comes first, exactly as it is.
-    keys = issue_keys(topic)
     if keys:
         try:
             with driver.session(default_access_mode=READ_ACCESS) as session:
@@ -318,8 +324,7 @@ def search_issues(
             seen = {hit.issue_key for hit in found}
             found += [hit for hit in in_sprint if hit.issue_key not in seen]
 
-    query = lucene_query(topic)
-    if not query or len(found) >= limit:
+    if len(found) >= limit:
         return found[:limit]
     params = {
         "index": ISSUE_INDEX, "text": query, "projects": projects or None, "limit": max(1, limit),

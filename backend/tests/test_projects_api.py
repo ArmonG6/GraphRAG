@@ -1,0 +1,381 @@
+"""Projects over HTTP: the transport, its error mapping, and the store's small guarantees."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import api, projects_api, projects_store
+
+PROJECT = {
+    "id": 1, "slug": "contrib", "name": "Contribution Intelligence", "description": None,
+    "owner_email": "gmf60@pitt.edu", "owner_id": 7, "owner_login": "gavinfehl",
+    "created_at": "2026-12-01T10:00:00+00:00", "updated_at": "2026-12-01T10:00:00+00:00",
+    "repositories": [{"id": 10, "full_name": "ArmonG6/GraphRAG"}],
+    "boards": [{"site": "acme.atlassian.net", "board_jira_id": 1, "name": "SCRUM board",
+                "project_key": "SCRUM"}],
+}
+
+
+class FakeCursor:
+    """Enough of a cursor for the transport tests: they patch the store, not the SQL."""
+
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, sql, params=None):
+        self.statements.append(" ".join(sql.split()))
+
+    def fetchone(self):
+        return (42,)  # the id an INSERT ... RETURNING would give back
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeConn:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return FakeCursor()
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def client(monkeypatch):
+    """The real routes, with the SQL layer replaced: this tests transport, not Postgres."""
+    monkeypatch.setattr(projects_api, "_connection", lambda: FakeConn())
+    return TestClient(api.app)
+
+
+def test_listing_projects_returns_what_the_store_gave(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "list_projects", lambda cur, owner_email=None: [PROJECT])
+
+    res = client.get("/projects")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body[0]["slug"] == "contrib"
+    # each repository carries the live job, so a re-ingest is visible while it runs
+    assert body[0]["repositories"] == [
+        {"id": 10, "full_name": "ArmonG6/GraphRAG", "job": None},
+    ]
+    assert body[0]["boards"][0]["name"] == "SCRUM board"
+
+
+def test_one_person_s_projects_can_be_asked_for(client, monkeypatch):
+    seen = {}
+
+    def list_projects(cur, owner_email=None):
+        seen["owner"] = owner_email
+        return []
+
+    monkeypatch.setattr(projects_store, "list_projects", list_projects)
+
+    assert client.get("/projects?owner=gmf60@pitt.edu").status_code == 200
+    assert seen["owner"] == "gmf60@pitt.edu"
+
+
+def test_creating_a_project_answers_201_with_the_project(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "create_project", lambda cur, **kw: 1)
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects", json={"slug": "contrib", "name": "Contribution Intelligence",
+                                         "owner_email": "gmf60@pitt.edu"})
+
+    assert res.status_code == 201
+    assert res.json()["slug"] == "contrib"
+
+
+def test_a_taken_slug_is_a_409_not_a_crash(client, monkeypatch):
+    def duplicate(cur, **kwargs):
+        raise projects_store.ProjectError('A project with the slug "contrib" already exists.')
+
+    monkeypatch.setattr(projects_store, "create_project", duplicate)
+
+    res = client.post("/projects", json={"slug": "contrib", "name": "x", "owner_email": "a@b.c"})
+
+    assert res.status_code == 409
+    assert "already exists" in res.json()["detail"]
+
+
+def test_adding_a_repository_by_link_starts_its_ingestion(client, monkeypatch):
+    """A link in a project is a request for the data: link it, register the source, ingest it."""
+    started = []
+    linked = []
+
+    class RowCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            self._last = " ".join(sql.split())
+
+        def fetchone(self):
+            return (7,)  # the source id
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return RowCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository",
+                        lambda cur, pid, full_name: linked.append((pid, full_name)))
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, enrich=True, since=None:
+                        started.append((kind, target, enrich, since)))
+
+    res = client.post("/projects/1/repositories",
+                      json={"url": "https://github.com/ArmonG6/GraphRAG"})
+
+    assert res.status_code == 201
+    assert linked == [(1, "ArmonG6/GraphRAG")]        # the URL is normalised
+    # Summaries and embeddings are what topic search needs, so they are the default.
+    assert started == [("github", "ArmonG6/GraphRAG", True, None)]
+
+
+def test_enriching_can_be_skipped_for_a_quick_look(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, enrich=True, since=None: started.append(enrich))
+
+    client.post("/projects/1/repositories?enrich=false", json={"url": "acme/shop"})
+
+    assert started == [False]
+
+
+def test_a_history_bound_is_passed_on(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, enrich=True, since=None:
+                        started.append(since))
+
+    client.post("/projects/1/repositories?since=2023-12-02", json={"url": "acme/shop"})
+    assert started == ["2023-12-02"]
+
+
+def test_a_bad_history_bound_is_a_422(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects/1/repositories?since=last-year", json={"url": "acme/shop"})
+
+    assert res.status_code == 422
+
+
+def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects/1/repositories", json={"url": "not a repo"})
+
+    assert res.status_code == 422
+
+
+def test_unlinking_a_repository_keeps_its_data(client, monkeypatch):
+    removed = []
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "remove_repository",
+                        lambda cur, pid, full_name: removed.append((pid, full_name)) or True)
+
+    res = client.delete("/projects/1/repositories?full_name=ArmonG6/GraphRAG")
+
+    assert res.status_code == 200
+    assert removed == [(1, "ArmonG6/GraphRAG")]
+
+
+def test_an_unknown_project_is_a_404(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: None)
+    monkeypatch.setattr(projects_store, "delete_project", lambda cur, pid: False)
+
+    assert client.get("/projects/99").status_code == 404
+    assert client.delete("/projects/99").status_code == 404
+    assert client.post("/projects/99/boards",
+                       json={"site": "a.test", "board_jira_id": 1}).status_code == 404
+
+
+def test_adding_a_board_checks_the_project_and_starts_its_ingestion(client, monkeypatch):
+    """A board is only added if its Jira project exists, and adding it ingests that project."""
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api, "validate_jira_project", lambda host, key: "acme.atlassian.net")
+    started, linked = [], []
+    monkeypatch.setattr(projects_store, "add_board",
+                        lambda cur, pid, site, board, key=None: linked.append((site, board, key)))
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target: started.append((kind, target)))
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1,
+                            "jira_project_key": "scrum"})
+
+    assert res.status_code == 201
+    assert linked == [("acme.atlassian.net", 1, "SCRUM")]   # the key is normalised
+    assert started == [("jira", "acme.atlassian.net/SCRUM")]
+
+
+def test_a_board_whose_project_does_not_exist_is_refused(client, monkeypatch):
+    """Otherwise a typo would be stored and the ingestion would "succeed" with nothing."""
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    def missing(host, key):
+        raise HTTPException(status_code=422, detail=f"Jira project {key} was not found on {host}.")
+
+    monkeypatch.setattr(projects_api, "validate_jira_project", missing)
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1,
+                            "jira_project_key": "NOPE"})
+
+    assert res.status_code == 422
+    assert "was not found" in res.json()["detail"]
+
+
+def test_deleting_a_project_answers_204(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "delete_project", lambda cur, pid: True)
+
+    assert client.delete("/projects/1").status_code == 204
+
+
+def test_the_database_being_down_is_a_503_with_what_to_start(monkeypatch):
+    def refuse():
+        raise projects_api.HTTPException(status_code=503, detail=projects_api.UNAVAILABLE)
+
+    monkeypatch.setattr(projects_api, "_connection", refuse)
+
+    res = TestClient(api.app).get("/projects")
+
+    assert res.status_code == 503
+    assert "setup_db.py" in res.json()["detail"]
+
+
+# --- the store's own guarantees -----------------------------------------------------
+
+class RecordingCursor:
+    def __init__(self, existing=None, rowcount=1):
+        self.calls = []
+        self.existing = existing
+        self.rowcount = rowcount
+
+    def execute(self, sql, params=None):
+        self.calls.append((" ".join(sql.split()), params))
+
+    def fetchone(self):
+        return self.existing
+
+    def fetchall(self):
+        return []
+
+
+def test_a_project_needs_an_owner_and_a_slug():
+    cur = RecordingCursor()
+    for kwargs in ({"owner_email": "", "slug": "x", "name": "X"},
+                   {"owner_email": "a@b.c", "slug": " ", "name": "X"}):
+        with pytest.raises(projects_store.ProjectError):
+            projects_store.create_project(cur, **kwargs)
+
+
+def test_a_duplicate_slug_is_refused_before_the_insert():
+    cur = RecordingCursor(existing=(1,))
+
+    with pytest.raises(projects_store.ProjectError):
+        projects_store.create_project(cur, owner_email="a@b.c", slug="taken", name="X")
+
+    assert not [call for call in cur.calls if call[0].startswith("INSERT")]
+
+
+def test_rows_become_dicts_whatever_the_cursor_returns():
+    class Described(RecordingCursor):
+        description = [("id",), ("slug",)]
+
+        def fetchall(self):
+            return [(1, "contrib")]
+
+    assert projects_store._rows(Described()) == [{"id": 1, "slug": "contrib"}]
+
+
+def test_the_browser_s_may_delete_a_project_link():
+    """A preflight the API refuses reads as "the backend is not reachable" in the UI."""
+    res = TestClient(api.app).options(
+        "/projects/1/repositories",
+        headers={"Origin": "http://localhost:5173",
+                 "Access-Control-Request-Method": "DELETE"},
+    )
+
+    assert res.status_code == 200
+    allowed = res.headers["access-control-allow-methods"]
+    for method in ("GET", "POST", "PATCH", "DELETE"):
+        assert method in allowed
+
+
+def test_a_running_job_reports_its_last_line(client, monkeypatch):
+    """A first ingest takes minutes; the row needs a sign of life beyond "ingesting…"."""
+    from app.jobs import ingestions
+
+    class Job:
+        status = "running"
+        started_at = "2026-12-02T10:00:00+00:00"
+        step = "python ingestion/run.py --repo a/b"
+        lines = ["$ python ingestion/run.py --repo a/b", "Repository id 7 stored", "  ...25 commits"]
+
+    monkeypatch.setattr(ingestions, "get", lambda source_id: Job())
+    monkeypatch.setattr(projects_store, "list_projects",
+                        lambda cur, owner_email=None: [{**PROJECT,
+                                                        "repositories": [{"full_name": "a/b",
+                                                                          "ingested": False,
+                                                                          "source_id": 5}]}])
+
+    repo = client.get("/projects").json()[0]["repositories"][0]
+
+    assert repo["job"] == {"status": "running", "started_at": "2026-12-02T10:00:00+00:00",
+                           "step": "python ingestion/run.py --repo a/b",
+                           "line": "  ...25 commits"}
+
+
+def test_a_repository_that_is_already_added_can_be_enriched_later(client, monkeypatch):
+    """Enrichment is independent of the ingest, so it can run any time afterwards."""
+    started = []
+
+    class SourceCursor(FakeCursor):
+        def fetchone(self):
+            return (12,)  # the source row for that repository
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return SourceCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api.ingestions, "start",
+                        lambda source_id, kind, target, **kwargs:
+                        started.append((source_id, kind, target, kwargs)))
+
+    res = client.post("/projects/1/repositories/enrich?full_name=ArmonG6/GraphRAG")
+
+    assert res.status_code == 202
+    assert started == [(12, "github", "ArmonG6/GraphRAG", {"enrich_only": True})]
+
+
+def test_enriching_something_that_was_never_added_is_a_422(client, monkeypatch):
+    class EmptyCursor(FakeCursor):
+        def fetchone(self):
+            return None
+
+    class Conn(FakeConn):
+        def cursor(self):
+            return EmptyCursor()
+
+    monkeypatch.setattr(projects_api, "_connection", lambda: Conn())
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+
+    res = client.post("/projects/1/repositories/enrich?full_name=nobody/nothing")
+
+    assert res.status_code == 422
