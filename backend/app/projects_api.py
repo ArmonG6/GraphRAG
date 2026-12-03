@@ -12,25 +12,34 @@ the UI, which only sees the JSON below.
     PATCH  /projects/{id}                  {name?, description?}
     DELETE /projects/{id}                  the project and its links, not the data
     POST   /projects/{id}/repositories     {url}   a GitHub link or owner/name: it is linked
-                                                  and, if not ingested yet, the ingestion starts
+                                                  and its ingestion starts (?enrich=, ?since=)
+    POST   /projects/{id}/repositories/enrich?full_name=owner/name   summaries still missing
     DELETE /projects/{id}/repositories?full_name=owner/name
-    POST   /projects/{id}/boards           {site, board_jira_id}    need not be ingested yet
+    POST   /projects/{id}/boards           {site, board_jira_id, jira_project_key}   the key is
+                                                  checked with Jira, then the project is ingested
     DELETE /projects/{id}/boards/{site}/{board_jira_id}
     GET    /projects/available-sources     what can be added: repos and ingested boards
+
+An add whose ingestion cannot start because two are running is a 409, and nothing is stored.
+The tables are created on first use (projects.sql only adds what is missing).
 """
 
+import logging
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import projects_store
+from app.ingest_jobs import Busy
 from app.jobs import ingestions
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-UNAVAILABLE = ("The database is not reachable. Start Postgres and run "
-               "python setup_db.py --source both in backend/ingestion.")
+# Not setup_db.py: the tables are created here when missing, and setup_db.py wipes the data.
+UNAVAILABLE = "The database is not reachable. Start Postgres and check PG_DSN in backend/.env."
 
 
 class Project(BaseModel):
@@ -132,13 +141,26 @@ def validate_jira_project(host: str, key: str) -> str:
 
 
 def _connection():
-    """A connection to the same database the sources registry uses."""
+    """
+    A connection to the same database the sources registry uses, with the tables a project
+    needs: its own, and public.sources, which the project query joins for each item's status.
+    Both files only add what is missing.
+    """
     from ingestion import sources
 
     try:
-        return sources.connect()
+        conn = sources.connect()
     except Exception as error:  # noqa: BLE001 - the UI shows this, the log keeps the detail
         raise HTTPException(status_code=503, detail=UNAVAILABLE) from error
+    try:
+        if sources.ensure_schema(conn):
+            log.info("Created public.sources from sources.sql")
+        if projects_store.ensure_schema(conn):
+            log.info("Created the projects tables from projects.sql")
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def _run(call):
@@ -149,6 +171,15 @@ def _run(call):
             return call(cur)
     finally:
         conn.close()
+
+
+def _not_added(error: Busy, what: str) -> HTTPException:
+    """
+    A 409 for an add whose ingestion could not start. Raised inside the transaction, so the
+    link and the source row are rolled back: linked without its ingestion, the row would only
+    say "not ingested", and nothing would ever start it.
+    """
+    return HTTPException(status_code=409, detail=f"{error} {what} was not added; add it again then.")
 
 
 def _with_jobs(project: Project) -> Project:
@@ -282,6 +313,8 @@ def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True,
         source_id = cur.fetchone()[0]
         try:
             ingestions.start(source_id, "github", full_name, enrich=enrich, since=since)
+        except Busy as error:
+            raise _not_added(error, full_name) from error
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)
@@ -365,6 +398,8 @@ def add_board(project_id: int, request: BoardAdd) -> Project:
         source_id = cur.fetchone()[0]
         try:
             ingestions.start(source_id, "jira", external_id)
+        except Busy as error:
+            raise _not_added(error, f"Board {request.board_jira_id} ({key})") from error
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)

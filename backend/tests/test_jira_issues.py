@@ -1,12 +1,14 @@
 """Jira issues in the answer pipeline: the search query, the hits, and how they are cited."""
 
+import importlib
 from datetime import date, datetime, timezone
 
+import dotenv
 import pytest
 from neo4j.time import DateTime as Neo4jDateTime
 
 from app.llm.context_assembly import assemble_context
-from ingestion import sync_jira_graph
+from ingestion import sync_github_graph, sync_jira_graph
 from retrieval import issues, neo4j_issues
 from retrieval.models import IssueHit, JiraPerson
 
@@ -72,6 +74,18 @@ def test_duplicate_words_are_searched_once():
 
 def test_the_graph_loader_and_the_search_agree_on_the_index_name():
     assert sync_jira_graph.ISSUE_INDEX == neo4j_issues.ISSUE_INDEX
+
+
+def test_importing_the_graph_loaders_leaves_the_environment_alone(monkeypatch):
+    # They used to read backend/.env on import, so every test after this file ran with the
+    # developer's real settings: the live Neo4j and the model key.
+    calls = []
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: calls.append(args) or True)
+
+    importlib.reload(sync_github_graph)
+    importlib.reload(sync_jira_graph)
+
+    assert calls == []
 
 
 # --- The hits ------------------------------------------------------------------------

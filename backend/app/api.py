@@ -185,8 +185,9 @@ class JobsResponse(BaseModel):
     jobs: list[IngestJob] = Field(default_factory=list)
 
 
-UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
-               "python setup_db.py --source both in backend/ingestion.")
+# Not setup_db.py: public.sources is created on first use, and setup_db.py wipes the data.
+UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and check PG_DSN in "
+               "backend/.env.")
 
 # ingestions: the one runner for this process; see app/jobs.py.
 
@@ -321,11 +322,16 @@ def chat(request: ChatRequest) -> ChatResponse:
 
 
 def project_scope(project_id: int):
-    """A project's repositories and Jira projects, as the retrieval Scope, or None if unknown."""
-    from app import projects_store
+    """
+    A project's repositories and Jira projects, as the retrieval Scope. 404 for an unknown
+    project, 422 for one with nothing in it yet.
+    """
+    from app import projects_api, projects_store
     from retrieval.scope import Scope
 
-    conn = _registry()[0]
+    # The projects connection, not the registry's: it also creates the projects tables when
+    # missing, so an unknown project is always this 404 rather than a missing-table 500.
+    conn = projects_api._connection()
     try:
         with conn, conn.cursor() as cur:
             resolved = projects_store.project_scope(cur, project_id)
@@ -334,7 +340,16 @@ def project_scope(project_id: int):
     if resolved is None:
         raise HTTPException(status_code=404, detail=f"No project with id {project_id}.")
     scope = Scope.from_selection(resolved["repos"], resolved["jira_projects"])
-    return None if scope.is_everything else scope
+    if scope.is_everything:
+        # An empty scope means "everything" to retrieval, so answering would quietly use
+        # repositories that are not in the project. Say so instead, before any model call.
+        name = resolved.get("name") or "This project"
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} has nothing to answer from yet. Add a repository, or a Jira board "
+                   "with its project key, in Projects, or pick All sources.",
+        )
+    return scope
 
 
 def to_scope(selection: Selection | None, project_id: int | None = None):

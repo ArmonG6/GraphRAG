@@ -179,6 +179,67 @@ def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):
     assert res.status_code == 422
 
 
+class TransactionConn(FakeConn):
+    """Remembers whether its transaction ended with an error, which psycopg2 rolls back."""
+
+    def __init__(self, ended):
+        self.ended = ended
+
+    def __exit__(self, exc_type, *exc):
+        self.ended.append(exc_type)
+        return False
+
+
+def busy(*args, **kwargs):
+    from app.ingest_jobs import Busy
+
+    raise Busy("2 ingestions are already running; wait for one to finish.")
+
+
+def test_a_repository_is_not_added_while_two_ingestions_run(client, monkeypatch):
+    """It used to be linked without its ingestion, and the row only said "not ingested"."""
+    ended = []
+    monkeypatch.setattr(projects_api, "_connection", lambda: TransactionConn(ended))
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start", busy)
+
+    res = client.post("/projects/1/repositories", json={"url": "acme/shop"})
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == ("2 ingestions are already running; wait for one to finish. "
+                                    "acme/shop was not added; add it again then.")
+    assert ended[-1] is projects_api.HTTPException  # the link and the source row are rolled back
+
+
+def test_a_board_is_not_added_while_two_ingestions_run(client, monkeypatch):
+    ended = []
+    monkeypatch.setattr(projects_api, "_connection", lambda: TransactionConn(ended))
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api, "validate_jira_project", lambda host, key: "acme.atlassian.net")
+    monkeypatch.setattr(projects_store, "add_board", lambda *args, **kwargs: True)
+    monkeypatch.setattr(projects_api.ingestions, "start", busy)
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1, "jira_project_key": "SCRUM"})
+
+    assert res.status_code == 409
+    assert "Board 1 (SCRUM) was not added" in res.json()["detail"]
+    assert ended[-1] is projects_api.HTTPException
+
+
+def test_adding_a_repository_that_is_already_being_ingested_is_fine(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+
+    def running(*args, **kwargs):
+        raise ValueError("acme/shop is already being ingested.")
+
+    monkeypatch.setattr(projects_api.ingestions, "start", running)
+
+    assert client.post("/projects/1/repositories", json={"url": "acme/shop"}).status_code == 201
+
+
 def test_unlinking_a_repository_keeps_its_data(client, monkeypatch):
     removed = []
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
@@ -220,6 +281,21 @@ def test_adding_a_board_checks_the_project_and_starts_its_ingestion(client, monk
     assert started == [("jira", "acme.atlassian.net/SCRUM")]
 
 
+def test_a_board_without_its_jira_project_key_is_refused_before_anything_is_stored(client, monkeypatch):
+    """Why the panel's "Add an ingested board" list sends the board's key with it."""
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api, "jira_site_for", lambda host: object())  # a configured site
+    touched = []
+    monkeypatch.setattr(projects_store, "add_board", lambda *args, **kwargs: touched.append("stored"))
+    monkeypatch.setattr(projects_api.ingestions, "start", lambda *args, **kwargs: touched.append("started"))
+
+    res = client.post("/projects/1/boards", json={"site": "acme.atlassian.net", "board_jira_id": 1})
+
+    assert res.status_code == 422
+    assert "needs its Jira project key" in res.json()["detail"]
+    assert touched == []
+
+
 def test_a_board_whose_project_does_not_exist_is_refused(client, monkeypatch):
     """Otherwise a typo would be stored and the ingestion would "succeed" with nothing."""
     from fastapi import HTTPException
@@ -254,7 +330,149 @@ def test_the_database_being_down_is_a_503_with_what_to_start(monkeypatch):
     res = TestClient(api.app).get("/projects")
 
     assert res.status_code == 503
-    assert "setup_db.py" in res.json()["detail"]
+    assert "PG_DSN" in res.json()["detail"]
+    assert "setup_db" not in res.json()["detail"]  # it wipes the GitHub data
+
+
+# --- asking about a project -------------------------------------------------------------
+
+def test_a_question_about_a_project_covers_its_repositories(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope",
+                        lambda cur, pid: {"repos": ["acme/shop"], "jira_projects": []})
+
+    scope = api.to_scope(None, 1)
+
+    assert scope.repos == ("acme/shop",)
+
+
+def test_a_question_about_a_deleted_project_is_the_404_the_app_recognises(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: None)
+
+    with pytest.raises(projects_api.HTTPException) as caught:
+        api.to_scope(None, 99)
+
+    assert caught.value.status_code == 404
+    # isMissingProject() in frontend/src/api/client.ts matches on this, and then the app goes
+    # back to all sources instead of failing every question
+    assert caught.value.detail.startswith("No project with id")
+
+
+EMPTY = {"name": "Demo", "repos": [], "jira_projects": []}
+
+
+def test_a_question_about_an_empty_project_is_refused_not_answered_from_everything(client, monkeypatch):
+    # An empty scope means "everything" to retrieval, which is not what the project says.
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: EMPTY)
+
+    with pytest.raises(projects_api.HTTPException) as caught:
+        api.to_scope(None, 1)
+
+    assert caught.value.status_code == 422
+    assert caught.value.detail.startswith("Demo has nothing to answer from yet")
+    assert "All sources" in caught.value.detail
+
+
+def test_an_empty_project_never_reaches_the_model(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: EMPTY)
+    monkeypatch.setattr(api, "chat_model", lambda: object())
+    asked = []
+    monkeypatch.setattr(api, "answer_question", lambda *args, **kwargs: asked.append(args))
+    monkeypatch.setattr(api, "stream_question", lambda *args, **kwargs: asked.append(args) or iter(()))
+
+    for path in ("/chat", "/chat/stream"):
+        res = client.post(path, json={"question": "Who knows the checker?", "history": [], "project": 1})
+        assert res.status_code == 422, path
+        assert "has nothing to answer from yet" in res.json()["detail"]
+    assert asked == []
+
+
+# --- a database set up before projects -------------------------------------------------
+
+class SchemaDatabase:
+    """A connection to a database that has the projects tables, or does not."""
+
+    def __init__(self, has_tables):
+        self.has_tables = has_tables
+        self.statements = []
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+
+    def fetchone(self):
+        return ("exists" if self.has_tables else None,)  # what to_regclass gives
+
+    def close(self):
+        self.closed = True
+
+
+def test_missing_projects_tables_are_created_from_projects_sql():
+    db = SchemaDatabase(has_tables=False)
+
+    assert projects_store.ensure_schema(db) is True
+
+    lock = next(i for i, sql in enumerate(db.statements) if "pg_advisory_xact_lock" in sql)
+    assert db.statements[-1] == projects_store.SCHEMA_FILE.read_text(encoding="utf-8")
+    assert lock < len(db.statements) - 1  # locked before creating, so two first requests can't race
+
+
+def test_existing_projects_tables_are_left_alone():
+    db = SchemaDatabase(has_tables=True)
+
+    assert projects_store.ensure_schema(db) is False
+    assert not [sql for sql in db.statements if "CREATE" in sql]
+
+
+def test_a_missing_sources_table_is_created_under_the_same_kind_of_lock():
+    # Found by loading the panel on such a database: its two first requests both created
+    # public.sources, and one failed on the duplicate.
+    from ingestion import sources
+
+    db = SchemaDatabase(has_tables=False)
+
+    assert sources.ensure_schema(db) is True
+
+    lock = next(i for i, sql in enumerate(db.statements) if "pg_advisory_xact_lock" in sql)
+    assert db.statements[-1] == sources.SCHEMA_FILE.read_text(encoding="utf-8")
+    assert lock < len(db.statements) - 1
+
+
+def test_every_projects_request_gets_the_tables_it_needs(monkeypatch):
+    from ingestion import sources
+
+    db, ensured = SchemaDatabase(has_tables=True), []
+    monkeypatch.setattr(sources, "connect", lambda: db)
+    monkeypatch.setattr(sources, "ensure_schema", lambda conn: ensured.append("sources"))
+    monkeypatch.setattr(projects_store, "ensure_schema", lambda conn: ensured.append("projects"))
+
+    assert projects_api._connection() is db
+    # the project query joins public.sources too, so both are made sure of
+    assert ensured == ["sources", "projects"]
+
+
+def test_a_failure_making_the_tables_closes_the_connection(monkeypatch):
+    from ingestion import sources
+
+    def broken(conn):
+        raise RuntimeError("permission denied for schema public")
+
+    db = SchemaDatabase(has_tables=False)
+    monkeypatch.setattr(sources, "connect", lambda: db)
+    monkeypatch.setattr(sources, "ensure_schema", lambda conn: False)
+    monkeypatch.setattr(projects_store, "ensure_schema", broken)
+
+    with pytest.raises(RuntimeError):
+        projects_api._connection()
+    assert db.closed
 
 
 # --- the store's own guarantees -----------------------------------------------------

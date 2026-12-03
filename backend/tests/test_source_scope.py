@@ -215,5 +215,6 @@ def test_the_sources_endpoint_explains_when_the_registry_is_unreachable(monkeypa
     body = response.json()
     assert response.status_code == 200
     assert body["available"] is False
-    assert "setup_db.py" in body["error"]
+    assert "PG_DSN" in body["error"]
+    assert "setup_db" not in body["error"]  # it wipes the GitHub data
     assert body["sources"] == []

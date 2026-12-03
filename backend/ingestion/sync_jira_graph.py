@@ -60,13 +60,6 @@ from neo4j import GraphDatabase
 from psycopg import sql
 
 try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
-try:
     from . import sync_github_graph as base
 except ImportError:
     import sync_github_graph as base
@@ -270,6 +263,7 @@ def main():
                     help="delete the Jira nodes (not the GitHub ones) before syncing")
     ap.add_argument("--dry-run", action="store_true", help="show counts and exit")
     args = ap.parse_args()
+    base.load_env()  # backend/.env, read on run rather than on import
 
     def need(var: str) -> str:
         val = os.environ.get(var)

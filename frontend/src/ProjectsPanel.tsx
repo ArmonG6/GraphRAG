@@ -421,14 +421,28 @@ export default function ProjectsPanel({
                       defaultValue=""
                       disabled={busy}
                       onChange={(e) => {
-                        const [site, id] = e.target.value.split("|");
-                        if (site && id) void run(() => addBoard(project.id, site, Number(id)));
+                        const board = freeBoards(project).find(
+                          (b) => `${b.site}|${b.board_jira_id}` === e.target.value,
+                        );
+                        // The backend needs the board's Jira project to ingest it, and an
+                        // ingested board already knows it: send it, as the form above does.
+                        const key = board?.project_key;
+                        if (board && key) {
+                          void run(() => addBoard(project.id, board.site, board.board_jira_id, key));
+                        }
                       }}
                     >
                       <option value="">Add an ingested board…</option>
                       {freeBoards(project).map((board) => (
-                        <option key={`${board.site}|${board.board_jira_id}`} value={`${board.site}|${board.board_jira_id}`}>
-                          {board.name} · {board.site}
+                        <option
+                          key={`${board.site}|${board.board_jira_id}`}
+                          value={`${board.site}|${board.board_jira_id}`}
+                          // A board with no single Jira project can only be added by id above,
+                          // with the key typed in.
+                          disabled={!board.project_key}
+                        >
+                          {board.name} · {board.site} ·{" "}
+                          {board.project_key ?? "no Jira project: add it by id above"}
                         </option>
                       ))}
                     </select>

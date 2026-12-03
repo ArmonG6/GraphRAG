@@ -1,5 +1,6 @@
 """Ingestion started from the app: the commands, the job states, and the endpoints."""
 
+import os
 import subprocess
 import time
 
@@ -7,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import api
-from app.ingest_jobs import FAILED, QUEUED, RUNNING, SUCCEEDED, JobRunner
+from app.ingest_jobs import FAILED, QUEUED, RUNNING, SUCCEEDED, Busy, JobRunner
 
 
 def result(returncode=0, stdout="", stderr=""):
@@ -148,7 +149,8 @@ def test_the_ingestion_can_import_app_and_retrieval():
     wait_for(JobRunner(run=run).start(11, "github", "acme/shop"))
 
     assert seen["cwd"].endswith("backend")
-    assert seen["env"]["PYTHONPATH"].split(":")[0].endswith("backend")
+    # os.pathsep, not ":": Windows separates the entries with ";" and its paths contain ":".
+    assert seen["env"]["PYTHONPATH"].split(os.pathsep)[0].endswith("backend")
 
 
 def test_a_failed_step_stops_the_job_and_keeps_the_reason():
@@ -250,6 +252,112 @@ def test_only_so_many_ingestions_run_at_once():
 
     for job in jobs:
         wait_for(job)
+
+
+def test_being_at_the_limit_is_told_apart_from_already_running():
+    """The projects API refuses an add at the limit, but not a repeat of a running one."""
+    def run(argv, **kwargs):
+        time.sleep(0.2)
+        return result()
+
+    runner = JobRunner(run=run)
+    jobs = [runner.start(n, "github", f"acme/repo{n}") for n in range(2)]
+
+    with pytest.raises(Busy):
+        runner.start(9, "github", "acme/third")
+    with pytest.raises(ValueError) as again:
+        runner.start(0, "github", "acme/repo0")
+    assert not isinstance(again.value, Busy)
+
+    for job in jobs:
+        wait_for(job)
+
+
+# --- How a run ended, kept on its source ---------------------------------------------
+
+def test_a_failure_after_the_ingest_is_kept_on_the_source():
+    """run.py stamps the source itself; a failure in the summaries used to leave it "ingested"."""
+    recorded = []
+
+    def run(argv, **kwargs):
+        if argv[1] == "ingestion/enrich.py":
+            return result(returncode=1, stderr="RuntimeError: OpenRouter answered 402: no credits left\n")
+        return result()
+
+    runner = JobRunner(run=run, record=lambda source_id, error: recorded.append((source_id, error)))
+    job = wait_for(runner.start(5, "github", "acme/shop", enrich=True))
+
+    assert job.status == FAILED
+    assert recorded == [(5, "RuntimeError: OpenRouter answered 402: no credits left")]
+
+
+def test_a_run_that_succeeds_clears_an_earlier_failure():
+    # An enrichment-only run never goes through run.py, so nothing else would clear it.
+    recorded = []
+    runner = JobRunner(run=lambda argv, **kw: result(),
+                       record=lambda source_id, error: recorded.append((source_id, error)))
+
+    job = wait_for(runner.start(6, "github", "acme/shop", enrich_only=True))
+
+    assert job.status == SUCCEEDED
+    assert recorded == [(6, None)]
+
+
+def test_the_outcome_is_recorded_before_the_job_says_it_has_finished():
+    """The panel stops polling once the job has finished, so the source must be right by then."""
+    seen = []
+    runner = JobRunner(run=lambda argv, **kw: result(returncode=1, stderr="boom\n"),
+                       record=lambda source_id, error: seen.append(runner.get(source_id).status))
+
+    wait_for(runner.start(7, "github", "acme/shop"))
+
+    assert seen == [RUNNING]
+
+
+def test_a_failure_to_record_leaves_the_job_as_it_was():
+    def database_down(source_id, error):
+        raise RuntimeError("connection refused")
+
+    job = wait_for(JobRunner(run=lambda argv, **kw: result(), record=database_down)
+                   .start(8, "github", "acme/shop"))
+
+    assert job.status == SUCCEEDED
+    assert any("Could not record the outcome" in line for line in job.lines)
+
+
+def test_the_api_s_runner_keeps_outcomes_on_the_source():
+    from app import ingest_jobs, jobs
+
+    assert jobs.ingestions._record is ingest_jobs.record_outcome
+
+
+def test_recording_an_outcome_writes_the_source_row(monkeypatch):
+    from app import ingest_jobs
+    from ingestion import sources
+
+    written, closed = [], []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def cursor(self):
+            return self
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(sources, "connect", lambda: Conn())
+    monkeypatch.setattr(sources, "record_sync",
+                        lambda cur, source_id, error=None: written.append((source_id, error)))
+
+    ingest_jobs.record_outcome(5, "the summaries failed")
+
+    assert written == [(5, "the summaries failed")]
+    assert closed == [True]
 
 
 # --- The endpoints -------------------------------------------------------------------
