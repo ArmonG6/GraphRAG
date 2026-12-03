@@ -185,8 +185,9 @@ class JobsResponse(BaseModel):
     jobs: list[IngestJob] = Field(default_factory=list)
 
 
-UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
-               "python setup_db.py --source both in backend/ingestion.")
+# Not setup_db.py: public.sources is created on first use, and setup_db.py wipes the data.
+UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and check PG_DSN in "
+               "backend/.env.")
 
 # ingestions: the one runner for this process; see app/jobs.py.
 

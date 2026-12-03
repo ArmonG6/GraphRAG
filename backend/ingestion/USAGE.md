@@ -280,9 +280,12 @@ re-ingested yet, simply has no matching row — the project keeps its membership
 resolving again as soon as the data is back. Repository ids come from GitHub and do not change
 between ingests.
 
-`python setup_db.py --source github|both` applies `projects.sql` after the schema; `--source jira`
-does not, because a project needs the GitHub tables. The API, the UI and the layers that can be
-replaced on their own are described in [`docs/projects.md`](../../docs/projects.md).
+The API applies `projects.sql` the first time a projects request finds its tables missing, so a
+database set up before projects gets them without a reload; do not run `setup_db.py` for them, it
+also wipes the GitHub data. On a new database, `python setup_db.py --source github|both` applies it
+after the schema; `--source jira` does not, because a project needs the GitHub tables. The API, the
+UI and the layers that can be replaced on their own are described in
+[`docs/projects.md`](../../docs/projects.md).
 
 ## Several repositories and projects at once
 

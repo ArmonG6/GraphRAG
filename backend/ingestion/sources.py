@@ -256,6 +256,12 @@ def ensure_schema(conn):
         cur.execute("SELECT to_regclass('public.sources')")
         if cur.fetchone()[0] is not None:
             return False
+        # The app asks for several things at once on its first load. Without the lock, each
+        # request would create the table, and all but one would fail on the duplicate.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('sources.sql'))")
+        cur.execute("SELECT to_regclass('public.sources')")
+        if cur.fetchone()[0] is not None:
+            return False
         cur.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
     return True
 

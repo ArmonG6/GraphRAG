@@ -254,7 +254,97 @@ def test_the_database_being_down_is_a_503_with_what_to_start(monkeypatch):
     res = TestClient(api.app).get("/projects")
 
     assert res.status_code == 503
-    assert "setup_db.py" in res.json()["detail"]
+    assert "PG_DSN" in res.json()["detail"]
+    assert "setup_db" not in res.json()["detail"]  # it wipes the GitHub data
+
+
+# --- a database set up before projects -------------------------------------------------
+
+class SchemaDatabase:
+    """A connection to a database that has the projects tables, or does not."""
+
+    def __init__(self, has_tables):
+        self.has_tables = has_tables
+        self.statements = []
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+
+    def fetchone(self):
+        return ("exists" if self.has_tables else None,)  # what to_regclass gives
+
+    def close(self):
+        self.closed = True
+
+
+def test_missing_projects_tables_are_created_from_projects_sql():
+    db = SchemaDatabase(has_tables=False)
+
+    assert projects_store.ensure_schema(db) is True
+
+    lock = next(i for i, sql in enumerate(db.statements) if "pg_advisory_xact_lock" in sql)
+    assert db.statements[-1] == projects_store.SCHEMA_FILE.read_text(encoding="utf-8")
+    assert lock < len(db.statements) - 1  # locked before creating, so two first requests can't race
+
+
+def test_existing_projects_tables_are_left_alone():
+    db = SchemaDatabase(has_tables=True)
+
+    assert projects_store.ensure_schema(db) is False
+    assert not [sql for sql in db.statements if "CREATE" in sql]
+
+
+def test_a_missing_sources_table_is_created_under_the_same_kind_of_lock():
+    # Found by loading the panel on such a database: its two first requests both created
+    # public.sources, and one failed on the duplicate.
+    from ingestion import sources
+
+    db = SchemaDatabase(has_tables=False)
+
+    assert sources.ensure_schema(db) is True
+
+    lock = next(i for i, sql in enumerate(db.statements) if "pg_advisory_xact_lock" in sql)
+    assert db.statements[-1] == sources.SCHEMA_FILE.read_text(encoding="utf-8")
+    assert lock < len(db.statements) - 1
+
+
+def test_every_projects_request_gets_the_tables_it_needs(monkeypatch):
+    from ingestion import sources
+
+    db, ensured = SchemaDatabase(has_tables=True), []
+    monkeypatch.setattr(sources, "connect", lambda: db)
+    monkeypatch.setattr(sources, "ensure_schema", lambda conn: ensured.append("sources"))
+    monkeypatch.setattr(projects_store, "ensure_schema", lambda conn: ensured.append("projects"))
+
+    assert projects_api._connection() is db
+    # the project query joins public.sources too, so both are made sure of
+    assert ensured == ["sources", "projects"]
+
+
+def test_a_failure_making_the_tables_closes_the_connection(monkeypatch):
+    from ingestion import sources
+
+    def broken(conn):
+        raise RuntimeError("permission denied for schema public")
+
+    db = SchemaDatabase(has_tables=False)
+    monkeypatch.setattr(sources, "connect", lambda: db)
+    monkeypatch.setattr(sources, "ensure_schema", lambda conn: False)
+    monkeypatch.setattr(projects_store, "ensure_schema", broken)
+
+    with pytest.raises(RuntimeError):
+        projects_api._connection()
+    assert db.closed
 
 
 # --- the store's own guarantees -----------------------------------------------------

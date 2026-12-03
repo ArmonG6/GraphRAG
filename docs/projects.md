@@ -22,7 +22,7 @@ The feature is split so that the database, the API and the UI can change indepen
 
 | Layer | File | Replace it if... |
 |---|---|---|
-| Schema | `backend/ingestion/projects.sql` | you want a different model. Applied by `setup_db.py --source github\|both`; never dropped, like `sources.sql`. |
+| Schema | `backend/ingestion/projects.sql` | you want a different model. The API creates these tables the first time it needs them, so a database set up before projects needs no reload (`setup_db.py` would also wipe the GitHub data). Never dropped, like `sources.sql`. |
 | SQL | `backend/app/projects_store.py` | you want different queries or a different store. Every function takes an open cursor; nothing else imports psycopg2 for projects. |
 | Transport | `backend/app/projects_api.py` | you want a different API shape. One line in `app/api.py` (`app.include_router(projects_router)`) mounts it. |
 | UI | `frontend/src/api/projects.ts` + `frontend/src/ProjectsPanel.tsx` | you want a different screen. It adds no CSS and touches `App.tsx` only through one import, one state flag and one header button. |

@@ -10,6 +10,11 @@ References to ingested data are loose by design: a repository is joined on repos
 membership even while that data is being rebuilt; the join simply finds nothing.
 """
 
+from pathlib import Path
+
+SCHEMA_FILE = Path(__file__).resolve().parents[1] / "ingestion" / "projects.sql"
+TABLES = ("public.projects", "public.project_repositories", "public.project_jira_boards")
+
 # A project, with what it holds. Boards are LEFT JOINed through the resolving view
 # (jira_github_join.sql) when that exists, so a board that is not ingested yet still appears,
 # without a name. A database set up without Jira has no view: the same query then reports the
@@ -81,6 +86,33 @@ def _projects_sql(cur):
         )
     return PROJECTS.format(board_name="NULL::text", board_key="NULL::text", board_join="",
                            where="{where}")
+
+
+def _has_tables(cur):
+    cur.execute("SELECT " + " AND ".join(["to_regclass(%s) IS NOT NULL"] * len(TABLES)), TABLES)
+    return bool(cur.fetchone()[0])
+
+
+def ensure_schema(conn):
+    """
+    Create the projects tables if this database has not seen projects.sql yet. Returns True
+    when it ran.
+
+    Safe on every request, like sources.ensure_schema: the file only adds what is missing and
+    has no foreign keys into ingested data, so nothing else has to exist first. Without it, a
+    database set up before projects answered every request with a 500, and the only other way
+    to get the tables was setup_db.py, which also wipes the GitHub data.
+    """
+    with conn, conn.cursor() as cur:
+        if _has_tables(cur):
+            return False
+        # The panel loads the projects and the addable sources at once. Without the lock, both
+        # first requests would create the tables, and one would fail on the duplicate.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('projects.sql'))")
+        if _has_tables(cur):
+            return False
+        cur.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+    return True
 
 
 class ProjectError(RuntimeError):
