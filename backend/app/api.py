@@ -322,7 +322,10 @@ def chat(request: ChatRequest) -> ChatResponse:
 
 
 def project_scope(project_id: int):
-    """A project's repositories and Jira projects, as the retrieval Scope, or None if unknown."""
+    """
+    A project's repositories and Jira projects, as the retrieval Scope. 404 for an unknown
+    project, 422 for one with nothing in it yet.
+    """
     from app import projects_api, projects_store
     from retrieval.scope import Scope
 
@@ -337,7 +340,16 @@ def project_scope(project_id: int):
     if resolved is None:
         raise HTTPException(status_code=404, detail=f"No project with id {project_id}.")
     scope = Scope.from_selection(resolved["repos"], resolved["jira_projects"])
-    return None if scope.is_everything else scope
+    if scope.is_everything:
+        # An empty scope means "everything" to retrieval, so answering would quietly use
+        # repositories that are not in the project. Say so instead, before any model call.
+        name = resolved.get("name") or "This project"
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} has nothing to answer from yet. Add a repository, or a Jira board "
+                   "with its project key, in Projects, or pick All sources.",
+        )
+    return scope
 
 
 def to_scope(selection: Selection | None, project_id: int | None = None):

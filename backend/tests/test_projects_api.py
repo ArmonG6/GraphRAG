@@ -296,6 +296,35 @@ def test_a_question_about_a_deleted_project_is_the_404_the_app_recognises(client
     assert caught.value.detail.startswith("No project with id")
 
 
+EMPTY = {"name": "Demo", "repos": [], "jira_projects": []}
+
+
+def test_a_question_about_an_empty_project_is_refused_not_answered_from_everything(client, monkeypatch):
+    # An empty scope means "everything" to retrieval, which is not what the project says.
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: EMPTY)
+
+    with pytest.raises(projects_api.HTTPException) as caught:
+        api.to_scope(None, 1)
+
+    assert caught.value.status_code == 422
+    assert caught.value.detail.startswith("Demo has nothing to answer from yet")
+    assert "All sources" in caught.value.detail
+
+
+def test_an_empty_project_never_reaches_the_model(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: EMPTY)
+    monkeypatch.setattr(api, "chat_model", lambda: object())
+    asked = []
+    monkeypatch.setattr(api, "answer_question", lambda *args, **kwargs: asked.append(args))
+    monkeypatch.setattr(api, "stream_question", lambda *args, **kwargs: asked.append(args) or iter(()))
+
+    for path in ("/chat", "/chat/stream"):
+        res = client.post(path, json={"question": "Who knows the checker?", "history": [], "project": 1})
+        assert res.status_code == 422, path
+        assert "has nothing to answer from yet" in res.json()["detail"]
+    assert asked == []
+
+
 # --- a database set up before projects -------------------------------------------------
 
 class SchemaDatabase:

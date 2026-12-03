@@ -287,7 +287,7 @@ def project_scope(cur, project_id):
         [project_id],
     )
     projects = sorted(set(projects) | {row[0] for row in cur.fetchall()})
-    return {"repos": repos, "jira_projects": projects}
+    return {"name": project["name"], "repos": repos, "jira_projects": projects}
 
 
 def available_sources(cur):

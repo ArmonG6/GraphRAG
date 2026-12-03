@@ -25,14 +25,14 @@ export class ApiError extends Error {
 
 async function failure(res: Response): Promise<Error> {
   const body = await res.text().catch(() => "");
-  let detail = body;
   try {
+    // The backend's own explanation ({"detail": "..."}) is written for people: show it as is.
     const parsed = JSON.parse(body) as { detail?: unknown };
-    if (typeof parsed.detail === "string") detail = parsed.detail;
+    if (typeof parsed.detail === "string") return new ApiError(res.status, parsed.detail, parsed.detail);
   } catch {
-    // not JSON: the text is the detail
+    // not JSON: fall through to the status and the text
   }
-  return new ApiError(res.status, detail, `Request failed (${res.status})${body ? `: ${body}` : ""}`);
+  return new ApiError(res.status, body, `Request failed (${res.status})${body ? `: ${body}` : ""}`);
 }
 
 /** The backend's answer when a question names a project that no longer exists. */
