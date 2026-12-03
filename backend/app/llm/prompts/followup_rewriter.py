@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from app.llm.context_assembly import TAG_PATTERN
+from app.llm.llm_provider import raise_if_unavailable
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,9 @@ class StandaloneQuestion(BaseModel):
         description="True if the new question has a word that only makes sense with the conversation "
                     '("they", "it", "those", "that component", "the same", "what else", "what about ...?", '
                     '"and last year?"). False if it names everything it asks about, even when an earlier '
-                    "answer mentioned that subject.",
+                    'answer mentioned that subject. A "them" or "they" that means something the new question '
+                    'itself names ("how many pull requests were merged, and who opened them?") does not point '
+                    "back.",
     )
     question: str = Field(description="The question with every reference to the conversation spelled out.")
 
@@ -68,8 +71,10 @@ Rules:
 - First decide whether the new question points back to the conversation: does it use a \
 word that only makes sense with it ("they", "it", "those", "that component", "the same", \
 "what else", "what about ...?", "and last year?")? Naming a subject that an earlier answer \
-happened to mention is not pointing back. Set points_back to match. If it doesn't point \
-back, return it exactly as written.
+happened to mention is not pointing back. Nor is a word that means something the new \
+question names itself: in "How many pull requests were merged, and who opened them?", \
+"them" is those pull requests, not anything in the conversation. Set points_back to match. \
+If it doesn't point back, return it exactly as written.
 - Replace every word that points back to the conversation ("they", "them", "that \
 component", "those", "the same", "and last year?") with the person, component, topic \
 or time it means. Name people as the conversation names them. Change nothing else: never \
@@ -126,6 +131,14 @@ EXAMPLES: list[tuple[list[Turn], str, str]] = [
         "Who reviewed the retry backoff work?",
         "Who reviewed the retry backoff work?",
     ),
+    (
+        # "them" is the pull requests this question names, not the earlier conversation: its
+        # topic and year must not be added (it happened in a real chat)
+        [Turn("user", "Who worked on the caching logic in 2021?"),
+         Turn("assistant", "In 2021, Ada Park added the in-memory LRU cache, and Sam Lee reviewed it.")],
+        "How many pull requests were merged, and who opened them?",
+        "How many pull requests were merged, and who opened them?",
+    ),
 ]
 
 # A tag, or several in one bracket: "[Contributor1]", "[Commit2, File3]". Also eats the
@@ -173,13 +186,13 @@ def build_messages(question: str, turns: Sequence[Turn]) -> list[BaseMessage]:
 
 
 def rewrite_followup(question: str, history: Sequence[Turn], llm: BaseChatModel) -> str:
-    """`question` rewritten to stand on its own, using the chat so far. Never raises.
+    """`question` rewritten to stand on its own, using the chat so far.
 
     With no earlier turns (the first question of a chat) the LLM is not called and the
     question comes back as it is. So it does when the LLM judges that the question doesn't
-    point back to the conversation, whatever rewrite it wrote. If the LLM fails or returns
-    nothing, the question also comes back as it is: the answer is then no worse than without
-    the history.
+    point back to the conversation, whatever rewrite it wrote. If the LLM's answer cannot be
+    read, or is empty, the question also comes back as it is: the answer is then no worse
+    than without the history. A call that fails outright raises ModelUnavailable.
     """
     question = question.strip()
     turns = recent_turns(history)
@@ -188,7 +201,8 @@ def rewrite_followup(question: str, history: Sequence[Turn], llm: BaseChatModel)
 
     try:
         result = llm.with_structured_output(StandaloneQuestion).invoke(build_messages(question, turns))
-    except Exception:  # noqa: BLE001 -- any LLM/parse failure keeps the question as asked
+    except Exception as error:  # noqa: BLE001 -- an unreadable answer keeps the question as asked
+        raise_if_unavailable(error)
         log.warning("Rewriting the follow-up failed; using it as asked: %r", question, exc_info=True)
         return question
     if not result.points_back:

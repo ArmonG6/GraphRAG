@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from app.llm.chain import PipelineState, answer_question, evidence_for
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
-from app.llm.llm_provider import FakeChatModel, get_chat_model
+from app.llm.llm_provider import FakeChatModel, ModelUnavailable, get_chat_model
 from app.llm.progress import stream_question
 from app.jobs import ingestions
 from app.projects_api import router as projects_router
@@ -315,6 +315,10 @@ def chat(request: ChatRequest) -> ChatResponse:
                                 scope=to_scope(request.selection, request.project))
     except HTTPException:
         raise  # no model configured: 503, not "the answer could not be generated"
+    except ModelUnavailable as error:
+        # The model could not be called (key, credit, network): say which, not "unsupported".
+        log.warning("Model unavailable for question %r: %s", request.question, error.__cause__)
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception:
         log.exception("Pipeline failed for question %r", request.question)
         raise HTTPException(status_code=502, detail=FAILED_DETAIL)
@@ -371,6 +375,9 @@ def _progress_lines(question: str, history: list[Turn], scope=None) -> Iterator[
             if event["type"] == "done":
                 event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
             yield json.dumps(event) + "\n"
+    except ModelUnavailable as error:
+        log.warning("Model unavailable for question %r: %s", question, error.__cause__)
+        yield json.dumps({"type": "error", "message": str(error)}) + "\n"
     except Exception:
         log.exception("Pipeline failed for question %r", question)
         yield json.dumps({"type": "error", "message": FAILED_DETAIL}) + "\n"

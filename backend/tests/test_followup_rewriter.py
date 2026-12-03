@@ -147,6 +147,17 @@ def test_a_question_naming_its_own_subject_is_kept_even_after_a_time_limited_one
                for turns, question, rewritten in EXAMPLES)
 
 
+def test_a_them_the_question_names_itself_does_not_point_back():
+    """In a real chat, "...and who opened them?" gained the earlier topic and year: "them" read
+    as pointing back, though it meant the pull requests the question had just named."""
+    from app.llm.prompts.followup_rewriter import SYSTEM_PROMPT
+
+    assert '"them" is those pull requests, not anything in the conversation' in SYSTEM_PROMPT
+    assert "does not point back" in StandaloneQuestion.model_fields["points_back"].description
+    kept = [question for turns, question, rewritten in EXAMPLES if question == rewritten]
+    assert "How many pull requests were merged, and who opened them?" in kept
+
+
 # --- Optional: the real LLM (tiny OpenRouter cost) -----------------------------------------
 
 LIVE_HISTORY = [  # from a real chat, the answers shortened
@@ -179,3 +190,26 @@ def test_live_rewrite_keeps_new_subjects_and_fills_in_follow_ups(local_env, ques
 
     rewritten = rewrite_followup(question, LIVE_HISTORY, get_chat_model())
     assert check(rewritten), rewritten
+
+
+THEM_HISTORY = [  # a real chat, shortened: before the fix, about half of rewrites added its topic and year
+    Turn("user", "Who knows Jira authentication?"),
+    Turn("assistant", "Pres Mihaylov has the most work on Jira authentication: API token authentication #174 and "
+                      "support for Jira servers older than v9 #198. Other people also worked on this: Jasper-Ben, "
+                      "mehdy, Emoto13."),
+    Turn("user", "Who worked on Jira authentication in 2022? then What about in 2021?"),
+    Turn("assistant", "In 2021, three people show up in the matching work on Jira authentication.\n\nPres Mihaylov "
+                      "opened the pull request that moved the authentication middleware into each issue tracker's "
+                      "implementation, merged on 9 January 2021 #128. mehdy reviewed that pull request and approved "
+                      "it #128. Emoto13 made a commit on 22 June 2021 that adds YouTrack as a supported issue "
+                      "tracker."),
+]
+
+
+@pytest.mark.skipif(__import__("os").environ.get("RUN_LIVE_TESTS") != "1",
+                    reason="calls the real LLM; set RUN_LIVE_TESTS=1")
+def test_live_a_them_the_question_names_is_kept_as_asked(local_env):
+    from app.llm.llm_provider import get_chat_model
+
+    question = "How many bugfix pull requests were merged, and who opened them?"
+    assert rewrite_followup(question, THEM_HISTORY, get_chat_model()) == question

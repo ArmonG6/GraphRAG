@@ -18,6 +18,7 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from app.llm.context_assembly import TAG_PREFIX, AssembledContext, Citation
 from app.llm.llm_output_schemas import AnswerResult, PersonReason
+from app.llm.llm_provider import raise_if_unavailable
 
 log = logging.getLogger(__name__)
 
@@ -242,13 +243,15 @@ _SECTION_CITATION = re.compile(r" ?\[notes?\](?!\()", re.IGNORECASE)  # not "[no
 
 def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel, *,
                     empty_is_answer: bool = False) -> AnswerResult:
-    """Answer `question` from `context` and check the answer's citations. Never raises.
+    """Answer `question` from `context` and check the answer's citations.
 
     - Context with nothing to cite (no data, everything cut, failed query): the LLM is
       not called; returns NO_DATA_ANSWER. Except with `empty_is_answer`, for a query that
       ran and found no rows: finding nothing is then the answer ("no component lists
       mehdy as an expert"), and the LLM says so from the query it can read in the context.
-    - LLM failure or empty reply: logged; returns FAILED_ANSWER.
+    - A call that fails outright (no network, a refused key, no credit): raises
+      ModelUnavailable, so the reason is reported rather than an apology.
+    - Any other failure, or an empty reply: logged; returns FAILED_ANSWER.
     - Otherwise: the LLM's answer with valid citations and any invalid (made-up) tags,
       its "Why these people" note split off into `people`. The citation check covers the
       note too, so a tag the note makes up is flagged like one in the answer.
@@ -263,7 +266,8 @@ def generate_answer(question: str, context: AssembledContext, llm: BaseChatModel
         text = str(reply.content).strip()
         if not text:
             raise ValueError("LLM returned an empty answer")
-    except Exception:  # noqa: BLE001 -- any LLM failure becomes a polite apology
+    except Exception as error:  # noqa: BLE001 -- any other failure becomes a polite apology
+        raise_if_unavailable(error)
         log.warning("Answer generation failed for question %r", question, exc_info=True)
         return AnswerResult(text=FAILED_ANSWER, **path)
 

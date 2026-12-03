@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from app.llm.graph_schema import GRAPH_SCHEMA
+from app.llm.llm_provider import raise_if_unavailable
 from retrieval.models import QueryResult
 
 log = logging.getLogger(__name__)
@@ -123,15 +124,17 @@ def build_messages(question: str, *, today: date, repo: str | None = None, names
 
 def write_cypher(question: str, llm: BaseChatModel, *, today: date, repo: str | None = None,
                  names: Sequence[str] = (), failed: QueryResult | None = None) -> str | None:
-    """The LLM's query for `question`, or None if it wrote none. Never raises.
+    """The LLM's query for `question`, or None if it wrote none.
 
-    `failed` is the previous attempt, to have the LLM fix it. An LLM failure or an empty
-    query returns None, so the caller can stop instead of running nothing.
+    `failed` is the previous attempt, to have the LLM fix it. An answer that cannot be read,
+    or an empty query, returns None, so the caller can stop instead of running nothing. A
+    call that fails outright raises ModelUnavailable.
     """
     messages = build_messages(question, today=today, repo=repo, names=names, failed=failed)
     try:
         result = llm.with_structured_output(CypherQuery).invoke(messages)
-    except Exception:  # noqa: BLE001 -- any LLM/parse failure means no query
+    except Exception as error:  # noqa: BLE001 -- an unreadable answer means no query
+        raise_if_unavailable(error)
         log.warning("Writing a Cypher query failed for %r", question, exc_info=True)
         return None
     return result.query.strip() or None
