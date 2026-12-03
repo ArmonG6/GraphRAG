@@ -88,7 +88,7 @@ PROJECT = Scope(repos=("acme/shop", "acme/billing"), jira_projects=("acme.atlass
 
 def test_a_project_reaches_the_query_as_parameters_and_in_the_prompt(runner):
     runner.results = [ok()]
-    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    llm = FakeChatModel(responses=[PLAN, _query(SCOPED_QUERY), ANSWER])
     answer_question(QUESTION, llm, scope=PROJECT)
 
     assert runner.params == [{"repos": ["acme/shop", "acme/billing"],
@@ -103,13 +103,49 @@ def test_a_project_reaches_the_query_as_parameters_and_in_the_prompt(runner):
 
 def test_a_project_without_jira_tells_the_query_to_leave_jira_alone(runner):
     runner.results = [ok()]
-    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    llm = FakeChatModel(responses=[PLAN, _query(SCOPED_QUERY), ANSWER])
     answer_question(QUESTION, llm, scope=Scope(repos=("acme/shop",)))
 
     asked = llm.received[1][-1].content
     assert "$jira_projects is empty: match no Jira nodes." in asked
     # the project's own rule replaces the one-line repository hint
     assert "The question is about the repository" not in asked
+
+
+SCOPED_QUERY = QUERY.replace("WITH c,", "WHERE c.repo IN $repos WITH c,")
+
+
+def test_a_query_that_ignores_the_project_never_runs_and_is_retried(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), _query(SCOPED_QUERY), ANSWER])
+    state = answer_question(QUESTION, llm, scope=PROJECT)
+
+    assert runner.queries == [SCOPED_QUERY]  # the first one never reached the database
+    retry = llm.received[2][-1].content
+    assert "That query failed (scope): The question is limited to the project's repositories" in retry
+    refused = state["tool_calls"][0]
+    assert refused.error.startswith("scope: The question is limited")  # shown in the evidence
+    assert "stay inside the chosen project" in refused.reason
+    assert state["answer"].grounded
+
+
+def test_two_queries_outside_the_project_end_with_the_scope_reply_and_nothing_run(runner):
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), _query(QUERY)])
+    state = answer_question(QUESTION, llm, scope=PROJECT)
+
+    assert runner.queries == []
+    assert state["answer"].text == chain.SCOPE_FAILED_ANSWER
+    assert not state["answer"].grounded
+
+
+def test_a_query_that_names_the_projects_repository_runs(runner):
+    # The LLM sometimes writes the names in instead of $repos; that keeps to them just the same.
+    named = QUERY.replace("WITH c,", "WHERE c.repo = 'acme/shop' WITH c,")
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(named), ANSWER])
+    answer_question(QUESTION, llm, scope=PROJECT)
+
+    assert runner.queries == [named]
 
 
 def test_without_a_project_the_query_runs_as_before(runner):

@@ -29,6 +29,63 @@ def test_a_selection_becomes_query_parameters_with_both_lists_always_there():
     assert scope.cypher_params() == {"repos": ["acme/shop"], "jira_projects": []}
 
 
+# --- Does an LLM-written query keep to the scope? ----------------------------------------
+
+from retrieval.scope import query_scope_problem  # noqa: E402
+
+SHOP = Scope.from_selection(["acme/shop"])
+SHOP_AND_SCRUM = Scope.from_selection(["acme/shop"], ["acme.atlassian.net/SCRUM"])
+SCRUM_ONLY = Scope.from_selection([], ["acme.atlassian.net/SCRUM"])
+
+
+def test_without_a_scope_any_query_is_fine():
+    assert query_scope_problem("MATCH (c:Commit) RETURN count(c)", None) is None
+    assert query_scope_problem("MATCH (c:Commit) RETURN count(c)", Scope()) is None
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH (c:Commit) RETURN count(c) AS commits",
+    "MATCH (p:Contributor) RETURN p.name, p.commit_count",           # people's totals cover every repository
+    "MATCH (p)-[:REVIEWED|OPENED]->(x) RETURN p.login, count(x)",    # relationship alternatives count
+])
+def test_repository_data_without_repos_is_refused(query):
+    assert "does not filter by $repos" in query_scope_problem(query, SHOP)
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH (c:Commit)-[:IN]->(r:Repository) WHERE r.full_name IN $repos RETURN count(c)",
+    "MATCH (k:Component) WHERE k.repo = 'acme/shop' RETURN k.name",                    # names it instead
+    "MATCH (k:Component {component_key: 'acme/shop:cache'}) RETURN k.name",             # inside a key
+])
+def test_repository_data_kept_to_the_project_is_fine(query):
+    assert query_scope_problem(query, SHOP) is None
+
+
+def test_a_label_inside_a_string_or_comment_does_not_count():
+    assert query_scope_problem("RETURN ':Commit' AS label // :PullRequest", SHOP) is None
+
+
+def test_jira_is_refused_when_the_project_has_none():
+    assert "no Jira projects" in query_scope_problem(
+        "MATCH (k:Component)-[:IN]->(r:Repository) WHERE r.full_name IN $repos "
+        "MATCH (i:JiraIssue) RETURN count(i)", SHOP)
+
+
+def test_jira_must_keep_to_the_projects_jira_projects():
+    assert "does not filter by $jira_projects" in query_scope_problem("MATCH (i:JiraIssue) RETURN count(i)", SHOP_AND_SCRUM)
+    assert query_scope_problem(
+        "MATCH (i:JiraIssue)-[:IN]->(jp:JiraProject) WHERE jp.site + '/' + jp.key IN $jira_projects RETURN count(i)",
+        SHOP_AND_SCRUM) is None
+    assert query_scope_problem("MATCH (jp:JiraProject {key: 'SCRUM'}) RETURN jp.name", SHOP_AND_SCRUM) is None
+
+
+def test_a_jira_only_project_reads_no_code_but_may_reach_peoples_github_side():
+    assert "no repositories" in query_scope_problem("MATCH (c:Commit) RETURN count(c)", SCRUM_ONLY)
+    assert query_scope_problem(
+        "MATCH (jp:JiraProject)<-[:IN]-(i:JiraIssue)<-[:ASSIGNED_TO]-(u:JiraUser)-[:SAME_PERSON_AS]->(p:Contributor) "
+        "WHERE jp.site + '/' + jp.key IN $jira_projects RETURN p.login, count(i)", SCRUM_ONLY) is None
+
+
 def test_jira_projects_are_part_of_the_selection():
     scope = Scope.from_selection(["acme/shop"], ["acme.atlassian.net/SCRUM", "oss.atlassian.net/ENG"])
     assert "Jira acme.atlassian.net/SCRUM" in scope.describe()

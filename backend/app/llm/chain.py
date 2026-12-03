@@ -47,8 +47,9 @@ from retrieval.components import changes_with_everything
 from retrieval.cypher_runner import run_cypher
 from retrieval.period import within
 from retrieval.models import (
-    CommitHit, ContributorProfile, ContributorRow, ExpertRow, IssueHit, PullRequestHit, QueryResult,
+    CommitHit, ContributorProfile, ContributorRow, ExpertRow, IssueHit, PullRequestHit, QueryError, QueryResult,
 )
+from retrieval.scope import query_scope_problem
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,12 @@ UNSUPPORTED_ANSWER = (
 QUERY_FAILED_ANSWER = (
     "I couldn't look that up in the repository data. Try rephrasing the question, or ask about "
     "a specific person, component or topic, for example: Who is the expert on the cache component?"
+)
+# Both attempts at the query read outside the chosen project: nothing ran, so nothing leaked.
+SCOPE_FAILED_ANSWER = (
+    "I couldn't find a way to look that up that stays inside the chosen project, so I didn't "
+    "answer rather than use data from outside it. Try asking about a specific person, component "
+    "or topic in the project, or pick All sources."
 )
 
 # An LLM-written query that fails gets one more try, with the error shown to the LLM.
@@ -342,7 +349,14 @@ def retrieve_by_query(question: str, plan: QueryPlan, llm: BaseChatModel, scope=
         start = time.perf_counter()
         reason = ("No fixed lookup can answer this, so run a read-only query written for the question."
                   if failed is None else f"The first query failed ({failed.error.kind}), so run the corrected one.")
-        result = calls.run("run_cypher", run_cypher, query=query, reason=reason, **params)
+        problem = query_scope_problem(query, scoped)
+        if problem:
+            # Never run: recorded as refused, and the LLM gets the reason with its retry.
+            refused = QueryResult(ok=False, query=query, error=QueryError(kind="scope", message=problem))
+            result = calls.run("run_cypher", lambda **_: refused, query=query, **params,
+                               reason=reason + " Checked first: it has to stay inside the chosen project.")
+        else:
+            result = calls.run("run_cypher", run_cypher, query=query, reason=reason, **params)
         took = time.perf_counter() - start
         if result.ok:
             log.info("   found %s (%.1fs)%s", _plural(len(result.rows), "row"), took,
@@ -534,6 +548,10 @@ def build_pipeline(llm: BaseChatModel, scope=None):
         return {"answer": AnswerResult(text=UNSUPPORTED_ANSWER)}
 
     def query_failed(state: PipelineState) -> PipelineState:
+        result = state.get("cypher")
+        if result is not None and result.error is not None and result.error.kind == "scope":
+            log.info("3. Stop: no query kept to the chosen project, so it says so")
+            return {"answer": AnswerResult(text=SCOPE_FAILED_ANSWER)}
         log.info("3. Stop: no query ran successfully, so it sends its standard reply")
         return {"answer": AnswerResult(text=QUERY_FAILED_ANSWER)}
 

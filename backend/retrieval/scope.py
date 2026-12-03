@@ -21,7 +21,10 @@ What is not
     repository, so narrowing them to a repository would need those counts recomputed.
 """
 
+import re
 from dataclasses import dataclass
+
+from retrieval.cypher_runner import code_without_literals
 
 
 def allowed(repo=None, repos=None):
@@ -104,3 +107,64 @@ class Scope:
             return "all sources"
         parts = list(self.repos) + [f"Jira {key}" for key in self.jira_projects]
         return ", ".join(parts)
+
+
+# --- Does an LLM-written query keep to the scope? ----------------------------------------
+# The labels and relationship types a query names, read from its code (strings and comments
+# blanked out), decide which sources it reads. app/llm/graph_schema.py lists them all.
+REPOSITORY_DATA = frozenset({
+    "Repository", "Commit", "PullRequest", "File", "Component",
+    "AUTHORED", "MODIFIES", "BELONGS_TO", "PARENT", "OPENED", "REVIEWED", "MERGED_AS",
+    "EXPERT_IN", "CONTRIBUTED_TO", "CONTRIBUTES_TO", "OWNS",
+})
+# People span repositories (and their totals count every one), so inside a project with
+# repositories a query about people must keep to them too. A Jira-only project may still
+# reach a person's GitHub side through SAME_PERSON_AS.
+PEOPLE = frozenset({"Contributor", "User", "Author"})
+JIRA_DATA = frozenset({
+    "JiraProject", "JiraIssue", "JiraUser", "JiraBoard", "JiraSprint",
+    "REPORTED", "ASSIGNED_TO", "CREATED", "CHANGED", "LOGGED", "IN_SPRINT", "ON", "FOR", "PART_OF",
+    "SAME_PERSON_AS",
+})
+# ":Label", ":TYPE", and alternatives such as ":EXPERT_IN|CONTRIBUTED_TO".
+_NAMES_RE = re.compile(r":\s*(\w+(?:\s*\|\s*:?\s*\w+)*)")
+
+
+def _names_in(code):
+    return {name.strip(" :") for match in _NAMES_RE.finditer(code) for name in match.group(1).split("|")}
+
+
+def query_scope_problem(query, scope):
+    """
+    Why an LLM-written `query` doesn't keep to `scope`, or None when it does (or there is no
+    scope). Checked before the query runs, so a query that would read outside the project
+    never does.
+
+    A query that reads repository data must filter by $repos, or name one of the project's
+    repositories (the LLM sometimes writes the names in, which keeps to them just the same).
+    One that reads Jira must filter by $jira_projects, or name one of the project's Jira
+    projects, and a project with no Jira projects allows no Jira at all. This checks that the
+    filter is there, not that every clause uses it: the writer's instructions cover that.
+    """
+    if scope is None or scope.is_everything:
+        return None
+    code = code_without_literals(query)
+    names = _names_in(code)
+    if scope.repos:
+        if names & (REPOSITORY_DATA | PEOPLE) and "$repos" not in code \
+                and not any(repo in query for repo in scope.repos):
+            return ("The question is limited to the project's repositories, but this query does not "
+                    "filter by $repos. Reach every commit, pull request, file, component and person's "
+                    "work through its repository and keep it IN $repos.")
+    elif names & REPOSITORY_DATA:
+        return ("This project has no repositories, so the query must not read commits, pull requests, "
+                "files or components.")
+    if names & JIRA_DATA:
+        if not scope.jira_projects:
+            return "This project has no Jira projects, so the query must not match any Jira nodes."
+        keys = {project.rsplit("/", 1)[-1] for project in scope.jira_projects}
+        if "$jira_projects" not in code and not any(f"'{key}'" in query or f'"{key}"' in query for key in keys):
+            return ("The question is limited to the project's Jira projects, but this query does not "
+                    "filter by $jira_projects. Keep every Jira issue to a project whose "
+                    "site + '/' + key is IN $jira_projects.")
+    return None

@@ -31,7 +31,7 @@ T = TypeVar("T")
 Route = Literal["topical", "structural", "query", "unsupported"]
 
 # Errors safe to show as they are: they describe the query, not the connection.
-_SAFE_ERROR_KINDS = ("rejected", "syntax", "timeout", "database")
+_SAFE_ERROR_KINDS = ("rejected", "syntax", "timeout", "database", "scope")
 _HIDDEN_ERRORS = {
     "connection": "the graph database couldn't be reached",
     "internal": "an unexpected error (details are in the server log)",
