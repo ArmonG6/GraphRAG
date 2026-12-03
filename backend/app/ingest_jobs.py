@@ -14,7 +14,9 @@ source that is in Postgres but not the graph cannot be answered from.
 
 Nothing here decides what to ingest: the API passes the registry row, and the command is
 built from its kind and external_id. `JobRunner` keeps the status in memory; the lasting
-record is `sources.last_synced_at` / `sources.last_error`, which the ingestion writes.
+record is `sources.last_synced_at` / `sources.last_error`. run.py writes it for its own step,
+and the API's runner writes it again when the whole run ends (`record_outcome`), because the
+steps after run.py (summaries, the graph, the scores) record nothing themselves.
 
 Jobs do not survive a restart of the API: after a restart, ask /sources what was synced.
 """
@@ -40,6 +42,10 @@ LOG_LINES = 80
 MAX_RUNNING = 2
 
 QUEUED, RUNNING, SUCCEEDED, FAILED = "queued", "running", "succeeded", "failed"
+
+
+class Busy(ValueError):
+    """MAX_RUNNING ingestions are running, so another cannot start yet."""
 
 
 def command(kind: str, target: str, *, enrich: bool = False, since: str | None = None,
@@ -132,11 +138,14 @@ class Job:
 class JobRunner:
     """Starts ingestions and remembers how they went. One per API process."""
 
-    def __init__(self, run=None, popen=None):
+    def __init__(self, run=None, popen=None, record=None):
         # Tests inject `run` (a whole step at once, no process). Production leaves it None and
         # streams the step's output line by line, so a long clone or commit walk is visible.
         self._run = run
         self._popen = popen or subprocess.Popen
+        # Called as record(source_id, error or None) when a run ends; the API's runner keeps
+        # it on the source (record_outcome). None records nothing, as in most tests.
+        self._record = record
         self._jobs: dict[int, Job] = {}
         self._lock = threading.Lock()
 
@@ -158,16 +167,14 @@ class JobRunner:
               since: str | None = None, enrich_only: bool = False) -> Job:
         """
         Start one ingestion, or raise ValueError when it cannot start: the same source is
-        already being ingested, or too many are running.
+        already being ingested, or too many are running (Busy, a ValueError).
         """
         with self._lock:
             existing = self._jobs.get(source_id)
             if existing and existing.status in (QUEUED, RUNNING):
                 raise ValueError(f"{target} is already being ingested.")
             if sum(1 for job in self._jobs.values() if job.status in (QUEUED, RUNNING)) >= MAX_RUNNING:
-                raise ValueError(
-                    f"{MAX_RUNNING} ingestions are already running; wait for one to finish."
-                )
+                raise Busy(f"{MAX_RUNNING} ingestions are already running; wait for one to finish.")
             job = Job(source_id, kind, target)
             self._jobs[source_id] = job
 
@@ -191,6 +198,7 @@ class JobRunner:
         # A pipe makes Python block-buffer its output: without this, the script's progress
         # sits in an 8 KB buffer and the stream arrives in bursts, or not at all until it ends.
         env["PYTHONUNBUFFERED"] = "1"
+        status, error = SUCCEEDED, None
         try:
             for step in steps:
                 job.step = " ".join(step)
@@ -198,18 +206,31 @@ class JobRunner:
                 print(f"[{job.target}] $ {' '.join(step)}", flush=True)
                 returncode, output = self._execute(step, job, env)
                 if returncode != 0:
-                    job.status = FAILED
-                    job.error = _last_error(output) or \
-                        f"{' '.join(step[:3])} exited with {returncode}."
+                    status = FAILED
+                    error = _last_error(output) or f"{' '.join(step[:3])} exited with {returncode}."
                     break
-            else:
-                job.status = SUCCEEDED
-        except Exception as error:  # noqa: BLE001 - a broken command must show up as a failed job
-            job.status = FAILED
-            job.error = str(error)
-            job.add_line(f"Failed to run: {error}")
+        except Exception as problem:  # noqa: BLE001 - a broken command must show up as a failed job
+            status, error = FAILED, str(problem)
+            job.add_line(f"Failed to run: {problem}")
         finally:
+            # Recorded before the job says it has finished: the panel stops polling once it
+            # has, and would otherwise read the source before the failure is on it.
+            self._keep_outcome(job, error if status == FAILED else None, failed=status == FAILED)
+            job.error = error
             job.finished_at = dt.datetime.now(dt.timezone.utc).isoformat()
+            job.status = status
+
+    def _keep_outcome(self, job: Job, error: str | None, *, failed: bool) -> None:
+        """Record how the run ended. A failure to record is logged, never raised."""
+        if self._record is None:
+            return
+        if failed:
+            error = error or "The ingestion failed."
+        try:
+            self._record(job.source_id, error)
+        except Exception as problem:  # noqa: BLE001 - the job's own outcome stands either way
+            job.add_line(f"Could not record the outcome on the source: {problem}")
+            print(f"[{job.target}] could not record the outcome: {problem}", flush=True)
 
 
     def _execute(self, step: list[str], job: Job, env: dict) -> tuple[int, str]:
@@ -232,6 +253,24 @@ class JobRunner:
             if line.strip():
                 print(f"[{job.target}] {line.rstrip()}", flush=True)
         return process.wait(), "\n".join(collected)
+
+
+def record_outcome(source_id: int, error: str | None) -> None:
+    """
+    Keep how a run ended on its source, where the projects panel and /sources read it.
+
+    run.py records its own step, but a failure after it (the summaries, the graph, the scores)
+    left the source looking ingested. A success clears an earlier failure, which matters for
+    an enrichment-only run: it does not go through run.py at all.
+    """
+    from ingestion import sources
+
+    conn = sources.connect()
+    try:
+        with conn, conn.cursor() as cur:
+            sources.record_sync(cur, source_id, error=error)
+    finally:
+        conn.close()
 
 
 def _last_error(output: str) -> str | None:

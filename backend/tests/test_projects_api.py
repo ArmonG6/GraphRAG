@@ -179,6 +179,67 @@ def test_a_link_that_is_not_a_repository_is_a_422(client, monkeypatch):
     assert res.status_code == 422
 
 
+class TransactionConn(FakeConn):
+    """Remembers whether its transaction ended with an error, which psycopg2 rolls back."""
+
+    def __init__(self, ended):
+        self.ended = ended
+
+    def __exit__(self, exc_type, *exc):
+        self.ended.append(exc_type)
+        return False
+
+
+def busy(*args, **kwargs):
+    from app.ingest_jobs import Busy
+
+    raise Busy("2 ingestions are already running; wait for one to finish.")
+
+
+def test_a_repository_is_not_added_while_two_ingestions_run(client, monkeypatch):
+    """It used to be linked without its ingestion, and the row only said "not ingested"."""
+    ended = []
+    monkeypatch.setattr(projects_api, "_connection", lambda: TransactionConn(ended))
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+    monkeypatch.setattr(projects_api.ingestions, "start", busy)
+
+    res = client.post("/projects/1/repositories", json={"url": "acme/shop"})
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == ("2 ingestions are already running; wait for one to finish. "
+                                    "acme/shop was not added; add it again then.")
+    assert ended[-1] is projects_api.HTTPException  # the link and the source row are rolled back
+
+
+def test_a_board_is_not_added_while_two_ingestions_run(client, monkeypatch):
+    ended = []
+    monkeypatch.setattr(projects_api, "_connection", lambda: TransactionConn(ended))
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api, "validate_jira_project", lambda host, key: "acme.atlassian.net")
+    monkeypatch.setattr(projects_store, "add_board", lambda *args, **kwargs: True)
+    monkeypatch.setattr(projects_api.ingestions, "start", busy)
+
+    res = client.post("/projects/1/boards",
+                      json={"site": "acme.atlassian.net", "board_jira_id": 1, "jira_project_key": "SCRUM"})
+
+    assert res.status_code == 409
+    assert "Board 1 (SCRUM) was not added" in res.json()["detail"]
+    assert ended[-1] is projects_api.HTTPException
+
+
+def test_adding_a_repository_that_is_already_being_ingested_is_fine(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_store, "add_repository", lambda cur, pid, name: True)
+
+    def running(*args, **kwargs):
+        raise ValueError("acme/shop is already being ingested.")
+
+    monkeypatch.setattr(projects_api.ingestions, "start", running)
+
+    assert client.post("/projects/1/repositories", json={"url": "acme/shop"}).status_code == 201
+
+
 def test_unlinking_a_repository_keeps_its_data(client, monkeypatch):
     removed = []
     monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)

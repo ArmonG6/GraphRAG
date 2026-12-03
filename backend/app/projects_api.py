@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import projects_store
+from app.ingest_jobs import Busy
 from app.jobs import ingestions
 
 log = logging.getLogger(__name__)
@@ -167,6 +168,15 @@ def _run(call):
         conn.close()
 
 
+def _not_added(error: Busy, what: str) -> HTTPException:
+    """
+    A 409 for an add whose ingestion could not start. Raised inside the transaction, so the
+    link and the source row are rolled back: linked without its ingestion, the row would only
+    say "not ingested", and nothing would ever start it.
+    """
+    return HTTPException(status_code=409, detail=f"{error} {what} was not added; add it again then.")
+
+
 def _with_jobs(project: Project) -> Project:
     """
     Attach the ingestion job that is running right now, if any, to each repository and board.
@@ -298,6 +308,8 @@ def add_repository(project_id: int, request: RepositoryAdd, enrich: bool = True,
         source_id = cur.fetchone()[0]
         try:
             ingestions.start(source_id, "github", full_name, enrich=enrich, since=since)
+        except Busy as error:
+            raise _not_added(error, full_name) from error
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)
@@ -381,6 +393,8 @@ def add_board(project_id: int, request: BoardAdd) -> Project:
         source_id = cur.fetchone()[0]
         try:
             ingestions.start(source_id, "jira", external_id)
+        except Busy as error:
+            raise _not_added(error, f"Board {request.board_jira_id} ({key})") from error
         except ValueError:
             pass  # already being ingested: the poll reports that one
         return _project(cur, project_id)
