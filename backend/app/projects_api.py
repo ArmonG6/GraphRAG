@@ -12,11 +12,16 @@ the UI, which only sees the JSON below.
     PATCH  /projects/{id}                  {name?, description?}
     DELETE /projects/{id}                  the project and its links, not the data
     POST   /projects/{id}/repositories     {url}   a GitHub link or owner/name: it is linked
-                                                  and, if not ingested yet, the ingestion starts
+                                                  and its ingestion starts (?enrich=, ?since=)
+    POST   /projects/{id}/repositories/enrich?full_name=owner/name   summaries still missing
     DELETE /projects/{id}/repositories?full_name=owner/name
-    POST   /projects/{id}/boards           {site, board_jira_id}    need not be ingested yet
+    POST   /projects/{id}/boards           {site, board_jira_id, jira_project_key}   the key is
+                                                  checked with Jira, then the project is ingested
     DELETE /projects/{id}/boards/{site}/{board_jira_id}
     GET    /projects/available-sources     what can be added: repos and ingested boards
+
+An add whose ingestion cannot start because two are running is a 409, and nothing is stored.
+The tables are created on first use (projects.sql only adds what is missing).
 """
 
 import logging
