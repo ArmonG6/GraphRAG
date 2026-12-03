@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useMemo, useRef, useState,
   type FormEvent, type KeyboardEvent, type UIEvent, type WheelEvent,
 } from "react";
-import { askQuestion } from "./api/client";
+import { askQuestion, isMissingProject } from "./api/client";
 import { chatProject, chatSelection, loadChats, newChat, newId, saveChats, type Chat, type ChatMessage } from "./api/chats";
 import { listProjects, type Project } from "./api/projects";
 import { formatCount, suggestionsFor } from "./api/repos";
@@ -45,6 +45,8 @@ const INGESTION_TICK_MS = 250;
 
 // The project this browser last picked, so a reload keeps the conversation's scope.
 const PROJECT_KEY = "contribution-intelligence.project.v1";
+const PROJECT_GONE =
+  "The project this chat was about no longer exists. Start a new chat to ask about all sources or another project.";
 
 // How often a running ingestion is asked how it is doing.
 const JOB_POLL_MS = 2000;
@@ -144,9 +146,15 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
   // created or changed one.
   const refreshProjects = useCallback(async () => {
     try {
-      setProjects(await listProjects());
+      const list = await listProjects();
+      setProjects(list);
+      // A project deleted since it was picked (in the panel, or before this visit) would make
+      // every question fail with "No project with id": go back to all sources instead.
+      setProjectId((current) =>
+        current !== null && !list.some((project) => project.id === current) ? null : current,
+      );
     } catch {
-      setProjects([]); // no backend: the picker offers "All sources" only
+      setProjects([]); // no backend: the picker offers "All sources" only, and the choice is kept
     }
   }, []);
 
@@ -312,8 +320,16 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
       setFreshStepsOpen(live.text ? (liveStepsOpen.current.get(id) ?? false) : false);
       setFreshId(message.id);
     } catch (err) {
-      const text = err instanceof Error ? err.message : String(err);
-      addMessage(id, { id: newId(), role: "error", text });
+      if (isMissingProject(err)) {
+        // Deleted after this chat began, or elsewhere while the page was open. The chat stays
+        // tied to it (its answers cover that scope), so new chats go back to all sources.
+        setProjectId((current) => (current === askedProject ? null : current));
+        void refreshProjects();
+        addMessage(id, { id: newId(), role: "error", text: PROJECT_GONE });
+      } else {
+        const text = err instanceof Error ? err.message : String(err);
+        addMessage(id, { id: newId(), role: "error", text });
+      }
     } finally {
       setPending((prev) => {
         const next = new Set(prev);

@@ -323,10 +323,12 @@ def chat(request: ChatRequest) -> ChatResponse:
 
 def project_scope(project_id: int):
     """A project's repositories and Jira projects, as the retrieval Scope, or None if unknown."""
-    from app import projects_store
+    from app import projects_api, projects_store
     from retrieval.scope import Scope
 
-    conn = _registry()[0]
+    # The projects connection, not the registry's: it also creates the projects tables when
+    # missing, so an unknown project is always this 404 rather than a missing-table 500.
+    conn = projects_api._connection()
     try:
         with conn, conn.cursor() as cur:
             resolved = projects_store.project_scope(cur, project_id)

@@ -258,6 +258,29 @@ def test_the_database_being_down_is_a_503_with_what_to_start(monkeypatch):
     assert "setup_db" not in res.json()["detail"]  # it wipes the GitHub data
 
 
+# --- asking about a project -------------------------------------------------------------
+
+def test_a_question_about_a_project_covers_its_repositories(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope",
+                        lambda cur, pid: {"repos": ["acme/shop"], "jira_projects": []})
+
+    scope = api.to_scope(None, 1)
+
+    assert scope.repos == ("acme/shop",)
+
+
+def test_a_question_about_a_deleted_project_is_the_404_the_app_recognises(client, monkeypatch):
+    monkeypatch.setattr(projects_store, "project_scope", lambda cur, pid: None)
+
+    with pytest.raises(projects_api.HTTPException) as caught:
+        api.to_scope(None, 99)
+
+    assert caught.value.status_code == 404
+    # isMissingProject() in frontend/src/api/client.ts matches on this, and then the app goes
+    # back to all sources instead of failing every question
+    assert caught.value.detail.startswith("No project with id")
+
+
 # --- a database set up before projects -------------------------------------------------
 
 class SchemaDatabase:
