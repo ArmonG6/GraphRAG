@@ -24,6 +24,11 @@ def test_two_repositories_are_both_selected():
     assert scope.describe() == "acme/shop, acme/billing"
 
 
+def test_a_selection_becomes_query_parameters_with_both_lists_always_there():
+    scope = Scope.from_selection(["acme/shop"])
+    assert scope.cypher_params() == {"repos": ["acme/shop"], "jira_projects": []}
+
+
 def test_jira_projects_are_part_of_the_selection():
     scope = Scope.from_selection(["acme/shop"], ["acme.atlassian.net/SCRUM", "oss.atlassian.net/ENG"])
     assert "Jira acme.atlassian.net/SCRUM" in scope.describe()

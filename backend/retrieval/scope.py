@@ -91,6 +91,13 @@ class Scope:
             return plan.model_copy(update={"repo": None})
         return plan
 
+    def cypher_params(self):
+        """
+        The selection as parameters for an LLM-written query: $repos ("owner/name") and
+        $jira_projects ("<site>/<KEY>"). Both are always there, so a query can name either.
+        """
+        return {"repos": list(self.repos), "jira_projects": list(self.jira_projects)}
+
     def describe(self):
         """One line for the logs and for the answer's notes."""
         if self.is_everything:

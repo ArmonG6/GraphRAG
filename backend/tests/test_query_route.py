@@ -16,6 +16,7 @@ from app.llm.llm_provider import FakeChatModel
 from app.llm.prompts.cypher_writer import CypherQuery
 from retrieval import cypher_runner
 from retrieval.models import QueryError, QueryResult
+from retrieval.scope import Scope
 
 QUESTION = "Which components does only one person understand?"
 PLAN = '{"type": "query"}'
@@ -46,9 +47,11 @@ def runner(monkeypatch):
         def __init__(self):
             self.results: list[QueryResult] = []
             self.queries: list[str] = []
+            self.params: list[dict | None] = []
 
-        def __call__(self, query: str) -> QueryResult:
+        def __call__(self, query: str, params: dict | None = None) -> QueryResult:
             self.queries.append(query)
+            self.params.append(params)
             return self.results.pop(0)
 
     fake = Runner()
@@ -78,6 +81,44 @@ def test_the_query_prompt_has_the_schema_the_question_and_todays_date(runner):
     assert "(Contributor)-[:EXPERT_IN" in prompt[0].content
     assert QUESTION in prompt[-1].content
     assert f"Today is {date.today().isoformat()}." in prompt[-1].content
+
+
+PROJECT = Scope(repos=("acme/shop", "acme/billing"), jira_projects=("acme.atlassian.net/SCRUM",))
+
+
+def test_a_project_reaches_the_query_as_parameters_and_in_the_prompt(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    answer_question(QUESTION, llm, scope=PROJECT)
+
+    assert runner.params == [{"repos": ["acme/shop", "acme/billing"],
+                              "jira_projects": ["acme.atlassian.net/SCRUM"]}]
+    asked = llm.received[1][-1].content
+    assert "$repos holds the repositories acme/shop, acme/billing" in asked
+    assert "r.full_name IN $repos" in asked and "k.repo IN $repos" in asked
+    assert "$jira_projects holds the Jira projects acme.atlassian.net/SCRUM" in asked
+    assert "write $repos and $jira_projects themselves in the query, never the names" in asked
+    assert "never with the Contributor totals" in asked  # they count every repository
+
+
+def test_a_project_without_jira_tells_the_query_to_leave_jira_alone(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    answer_question(QUESTION, llm, scope=Scope(repos=("acme/shop",)))
+
+    asked = llm.received[1][-1].content
+    assert "$jira_projects is empty: match no Jira nodes." in asked
+    # the project's own rule replaces the one-line repository hint
+    assert "The question is about the repository" not in asked
+
+
+def test_without_a_project_the_query_runs_as_before(runner):
+    runner.results = [ok()]
+    llm = FakeChatModel(responses=[PLAN, _query(QUERY), ANSWER])
+    answer_question(QUESTION, llm)
+
+    assert runner.params == [None]
+    assert "$repos" not in llm.received[1][-1].content
 
 
 def test_a_failed_query_is_fixed_on_the_second_try(runner):
