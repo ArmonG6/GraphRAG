@@ -220,6 +220,21 @@ def test_adding_a_board_checks_the_project_and_starts_its_ingestion(client, monk
     assert started == [("jira", "acme.atlassian.net/SCRUM")]
 
 
+def test_a_board_without_its_jira_project_key_is_refused_before_anything_is_stored(client, monkeypatch):
+    """Why the panel's "Add an ingested board" list sends the board's key with it."""
+    monkeypatch.setattr(projects_store, "get_project", lambda cur, pid: PROJECT)
+    monkeypatch.setattr(projects_api, "jira_site_for", lambda host: object())  # a configured site
+    touched = []
+    monkeypatch.setattr(projects_store, "add_board", lambda *args, **kwargs: touched.append("stored"))
+    monkeypatch.setattr(projects_api.ingestions, "start", lambda *args, **kwargs: touched.append("started"))
+
+    res = client.post("/projects/1/boards", json={"site": "acme.atlassian.net", "board_jira_id": 1})
+
+    assert res.status_code == 422
+    assert "needs its Jira project key" in res.json()["detail"]
+    assert touched == []
+
+
 def test_a_board_whose_project_does_not_exist_is_refused(client, monkeypatch):
     """Otherwise a typo would be stored and the ingestion would "succeed" with nothing."""
     from fastapi import HTTPException
