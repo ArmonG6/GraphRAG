@@ -177,7 +177,7 @@ textarea {
   transition: border-color 0.15s, background 0.15s;
 }
 
-.new-chat span {
+.new-chat-plus {
   font-size: 17px;
   line-height: 1;
   color: var(--red);
@@ -197,6 +197,46 @@ textarea {
   min-width: 0;
 }
 
+/* Phones: the header fits the logo, the project picker, New chat and the account, but not the
+   title too (it ended up under the picker). The picker's own menu has "Manage projects", so the
+   separate Projects button goes, New chat keeps only its "+", and the picker shrinks, with "…"
+   for a long project name. */
+@media (max-width: 600px) {
+  .header {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .header-title,
+  .header .projects-button {
+    display: none;
+  }
+
+  /* A button is as wide as its text even in a narrower box; as a flex item it can shrink, and
+     its label then ends in "…". */
+  .repo-picker {
+    display: flex;
+  }
+
+  .repo-button {
+    min-width: 0;
+    gap: 6px;
+    padding: 7px 8px;
+  }
+
+  .new-chat {
+    flex-shrink: 0;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+
+  .new-chat-label {
+    display: none;
+  }
+}
+
 /* --- Repository picker ---------------------------------------------------- */
 
 .repo-picker {
@@ -205,8 +245,9 @@ textarea {
   min-width: 0;
 }
 
-/* Beside the picker, New chat no longer needs to push itself right. */
-.repo-picker + .new-chat {
+/* After the picker (which already pushes itself right), New chat need not: with the Projects
+   button between them, two auto margins split the free space and left New chat stranded. */
+.repo-picker ~ .new-chat {
   margin-left: 0;
 }
 
@@ -2150,9 +2191,6 @@ body.resizing {
 @media (max-width: 600px) {
   .bubble {
     max-width: 100%;
-  }
-  .header .subtitle {
-    display: none;
   }
 }
 

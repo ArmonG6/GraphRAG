@@ -485,7 +485,7 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
             onManage={() => setProjectsOpen(true)}
           />
           <button
-            className="icon-button"
+            className="icon-button projects-button"
             onClick={() => setProjectsOpen(true)}
             aria-label="Projects"
             title="Projects: workspaces of repositories and Jira boards"
@@ -493,8 +493,9 @@ export default function App({ session, onSignOut }: { session: Session; onSignOu
             <Icon name="projects" />
           </button>
           {!sidebarOpen && (
-            <button className="new-chat" onClick={startNewChat} disabled={!active}>
-              <span aria-hidden>+</span> New chat
+            <button className="new-chat" onClick={startNewChat} disabled={!active} aria-label="New chat" title="New chat">
+              <span className="new-chat-plus" aria-hidden>+</span>
+              <span className="new-chat-label">New chat</span>
             </button>
           )}
           <Account session={session} onSignOut={onSignOut} />
