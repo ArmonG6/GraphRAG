@@ -52,7 +52,9 @@ class StandaloneQuestion(BaseModel):
         description="True if the new question has a word that only makes sense with the conversation "
                     '("they", "it", "those", "that component", "the same", "what else", "what about ...?", '
                     '"and last year?"). False if it names everything it asks about, even when an earlier '
-                    "answer mentioned that subject.",
+                    'answer mentioned that subject. A "them" or "they" that means something the new question '
+                    'itself names ("how many pull requests were merged, and who opened them?") does not point '
+                    "back.",
     )
     question: str = Field(description="The question with every reference to the conversation spelled out.")
 
@@ -69,8 +71,10 @@ Rules:
 - First decide whether the new question points back to the conversation: does it use a \
 word that only makes sense with it ("they", "it", "those", "that component", "the same", \
 "what else", "what about ...?", "and last year?")? Naming a subject that an earlier answer \
-happened to mention is not pointing back. Set points_back to match. If it doesn't point \
-back, return it exactly as written.
+happened to mention is not pointing back. Nor is a word that means something the new \
+question names itself: in "How many pull requests were merged, and who opened them?", \
+"them" is those pull requests, not anything in the conversation. Set points_back to match. \
+If it doesn't point back, return it exactly as written.
 - Replace every word that points back to the conversation ("they", "them", "that \
 component", "those", "the same", "and last year?") with the person, component, topic \
 or time it means. Name people as the conversation names them. Change nothing else: never \
@@ -126,6 +130,14 @@ EXAMPLES: list[tuple[list[Turn], str, str]] = [
                            "backoff in the api client.")],
         "Who reviewed the retry backoff work?",
         "Who reviewed the retry backoff work?",
+    ),
+    (
+        # "them" is the pull requests this question names, not the earlier conversation: its
+        # topic and year must not be added (it happened in a real chat)
+        [Turn("user", "Who worked on the caching logic in 2021?"),
+         Turn("assistant", "In 2021, Ada Park added the in-memory LRU cache, and Sam Lee reviewed it.")],
+        "How many pull requests were merged, and who opened them?",
+        "How many pull requests were merged, and who opened them?",
     ),
 ]
 
