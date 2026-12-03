@@ -15,10 +15,16 @@ What is scoped today
   - Jira: a topic search of issues (retrieval.issues), and a person's own issues. A
     selection with repositories but no Jira projects does not touch Jira at all, so
     "answer only about acme/shop" cannot quote a ticket.
+  - graph queries the LLM writes (app/llm/chain.retrieve_by_query): the selection reaches
+    the query as $repos and $jira_projects, the writer is told to keep to them, and
+    query_scope_problem() below refuses, before it runs, a query that reads repository or
+    Jira data without them. Two refusals in a row end the question with a reply saying so.
 
 What is not
   - person profiles and activity counts: the graph stores them per person across every
     repository, so narrowing them to a repository would need those counts recomputed.
+    That includes the lookup that turns a name in the question into a person's ID before
+    a query is written: its result shows in the evidence, but the answer uses only the ID.
 """
 
 import re

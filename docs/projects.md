@@ -105,6 +105,14 @@ repositories and the Jira projects of its boards, and nothing else.
 | does not exist (deleted) | 404 `No project with id N.` |
 | has nothing in it yet | 422 `<name> has nothing to answer from yet…`, before any model call. An empty scope would otherwise mean "everything". |
 
+All three kinds of lookup keep to the project. Topic searches and name lookups are limited
+directly. A question that needs its own graph query (counts, rankings, what-ifs) gets the
+project as the query parameters `$repos` and `$jira_projects`, and the query is checked before
+it runs: one that reads repository or Jira data without them is refused and sent back to the AI
+once. If the second try is refused too, the answer says it couldn't look that up inside the
+project, and nothing from outside it is used. One lookup stays global: turning a person's name
+in the question into their ID.
+
 In the app, the header's project picker chooses the project, and the choice is remembered in the
 browser. A chat keeps the project it was started on, so switching projects starts a new chat. If
 the chosen project no longer exists, the picker goes back to "All sources" when the list loads,
