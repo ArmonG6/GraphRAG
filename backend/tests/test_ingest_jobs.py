@@ -1,5 +1,6 @@
 """Ingestion started from the app: the commands, the job states, and the endpoints."""
 
+import os
 import subprocess
 import time
 
@@ -148,7 +149,8 @@ def test_the_ingestion_can_import_app_and_retrieval():
     wait_for(JobRunner(run=run).start(11, "github", "acme/shop"))
 
     assert seen["cwd"].endswith("backend")
-    assert seen["env"]["PYTHONPATH"].split(":")[0].endswith("backend")
+    # os.pathsep, not ":": Windows separates the entries with ";" and its paths contain ":".
+    assert seen["env"]["PYTHONPATH"].split(os.pathsep)[0].endswith("backend")
 
 
 def test_a_failed_step_stops_the_job_and_keeps_the_reason():
