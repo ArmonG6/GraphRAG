@@ -21,6 +21,7 @@ Graph model (matches the header of jira_schema.sql)
                   (:JiraSprint)-[:ON]->(:JiraBoard)
                   (:JiraBoard)-[:FOR]->(:JiraProject)
                   (:JiraUser)-[:SAME_PERSON_AS]->(:User)             email match, both sources
+                  (:Commit)-[:REFERENCES]->(:JiraIssue)              issue key in the commit message
 
 SAME_PERSON_AS is what joins the two halves of the graph: Jira only returns an email
 address when the person's privacy settings allow it, so a Jira user without one stays a
@@ -156,6 +157,15 @@ REL_STEPS = {
         "SELECT uid AS from_id, project_uid AS to_id FROM jira.boards "
         "WHERE project_uid IS NOT NULL",
     ),
+    "jira_commit_mentions_issue": (
+        "Commit", "REFERENCES", "JiraIssue",
+        # A commit names the issue it is for by key ("PROJ-123" anywhere in the message).
+        # Keys are unique across the Jira tables, so a key that matches no issue links nothing.
+        "SELECT DISTINCT c.id AS from_id, i.uid AS to_id "
+        "FROM public.commits c "
+        "CROSS JOIN LATERAL regexp_matches(c.message, '\\m([A-Za-z][A-Za-z0-9_]*-[0-9]+)\\M', 'g') AS m(k) "
+        "JOIN jira.issues i ON upper(i.key) = upper(m.k[1])",
+    ),
     "jira_same_person": (
         "JiraUser", "SAME_PERSON_AS", "User",
         # The GitHub projection must have run first: it creates the :User nodes. Matching
@@ -171,6 +181,9 @@ REL_STEPS = {
 }
 
 KEYED_RELS = {"jira_commented", "jira_changed", "jira_logged"}
+
+# Steps that need the GitHub tables (public.commits, :Commit and :User nodes).
+NEEDS_GITHUB = ("jira_same_person", "jira_commit_mentions_issue")
 
 STEP_ORDER = list(NODE_STEPS) + list(REL_STEPS)
 
@@ -296,9 +309,9 @@ def main():
 
         skipped = []
         if not has_github:
-            # A Jira-only database: there is nothing to match people against.
-            steps = [s for s in steps if s != "jira_same_person"]
-            skipped.append("jira_same_person (no public.commits: run the GitHub ingestion first)")
+            # A Jira-only database: there are no commits or GitHub people to link to.
+            steps = [s for s in steps if s not in NEEDS_GITHUB]
+            skipped.append(", ".join(NEEDS_GITHUB) + " (no public.commits: run the GitHub ingestion first)")
 
         print(f"Jira schema 'jira': ~{nodes:,} nodes, ~{rels:,} relationships to create")
         print(f"  sites: {', '.join(row[0] for row in sites) or '(none)'}")
