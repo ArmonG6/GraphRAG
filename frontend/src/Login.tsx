@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactElement } from "react";
 import { isWorkEmail, lastMethod, signIn, type Session, type SignInMethod } from "./api/session";
+import CgiLogo from "./CgiLogo";
 import Icon from "./Icon";
 import ThemeSwitch from "./ThemeSwitch";
 
@@ -138,7 +139,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
     <div className="login">
       <aside className="login-brand">
         <div className="login-brand-top">
-          <div className="logo">CGI</div>
+          <CgiLogo />
           <span className="login-product">Contribution Intelligence</span>
         </div>
 
@@ -160,7 +161,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
       <main className="login-panel">
         <div className="login-card">
           <div className="login-card-logo">
-            <div className="logo">CGI</div>
+            <CgiLogo />
           </div>
 
           {sentTo ? (
