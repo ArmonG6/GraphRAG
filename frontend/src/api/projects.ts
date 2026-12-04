@@ -108,6 +108,11 @@ export function createProject(input: {
   return call<Project>("/projects", { method: "POST", body: JSON.stringify(input) });
 }
 
+/** Change what a project is called. Its slug, the id it was created with, stays the same. */
+export function renameProject(id: number, name: string): Promise<Project> {
+  return call<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+}
+
 export function deleteProject(id: number): Promise<void> {
   return call<void>(`/projects/${id}`, { method: "DELETE" });
 }

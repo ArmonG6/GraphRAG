@@ -10,6 +10,7 @@ import {
   listProjects,
   removeBoard,
   removeRepository,
+  renameProject,
   slugFrom,
   yearsAgo,
   type AvailableSources,
@@ -112,6 +113,8 @@ export default function ProjectsPanel({
   const [viewing, setViewing] = useState<number | "new" | null>(null);
   // The delete or remove waiting for a second click: "project", "repo:owner/name" or "board:site|id".
   const [confirming, setConfirming] = useState<string | null>(null);
+  // The project's new name while it is being typed; null when it isn't being renamed.
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
@@ -183,6 +186,7 @@ export default function ProjectsPanel({
   function show(next: number | "new") {
     setViewing(next);
     setConfirming(null);
+    setRenaming(null);
     setError(null);
   }
 
@@ -282,18 +286,60 @@ export default function ProjectsPanel({
     );
   }
 
+  function rename(project: Project, event: FormEvent) {
+    event.preventDefault();
+    const trimmed = renaming?.trim();
+    if (!trimmed) return;
+    if (trimmed === project.name) return setRenaming(null);
+    void run(async () => {
+      await renameProject(project.id, trimmed);
+      setRenaming(null);
+    });
+  }
+
   function projectDetail(project: Project) {
     const boards = freeBoards(project);
     return (
       <>
         <div className="projects-detail-head">
           <div className="projects-detail-title">
-            <h3>{project.name}</h3>
+            {renaming === null ? (
+              <div className="projects-name">
+                <h3>{project.name}</h3>
+                <button
+                  type="button"
+                  className="icon-button small"
+                  onClick={() => setRenaming(project.name)}
+                  aria-label={`Rename ${project.name}`}
+                  title="Rename this project"
+                >
+                  <Icon name="pencil" />
+                </button>
+              </div>
+            ) : (
+              <form className="projects-rename-form" onSubmit={(event) => rename(project, event)}>
+                <input
+                  className="projects-input"
+                  value={renaming}
+                  onChange={(e) => setRenaming(e.target.value)}
+                  onFocus={(e) => e.target.select()}
+                  aria-label="Project name"
+                  autoComplete="off"
+                  autoFocus
+                />
+                <button type="submit" className="text-button" disabled={busy || !renaming.trim()}>
+                  Save
+                </button>
+                <button type="button" className="text-button muted" onClick={() => setRenaming(null)}>
+                  Cancel
+                </button>
+              </form>
+            )}
             <p className="field-hint">
               {project.slug} · {project.owner_login ?? project.owner_email}
             </p>
           </div>
-          {confirming !== "project" && (
+          {confirming !== "project" && renaming === null && (
             <button
               type="button"
               className="button-secondary projects-delete"
@@ -574,7 +620,9 @@ export default function ProjectsPanel({
       aria-labelledby="projects-title"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        // Escape while renaming only gives up the new name.
+        if (renaming !== null) setRenaming(null);
+        else onClose();
       }}
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();

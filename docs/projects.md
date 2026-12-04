@@ -145,7 +145,8 @@ projects**. Both open a panel with your projects on the left and the chosen one 
 its repositories and Jira boards, each with its status (Ingested, Ingesting or Summarising with
 the time and latest line, or Failed with the reason), and the forms that add more. It opens on
 the project picked in the header, and **New project** at the top of the list creates one, which
-then opens ready for its repositories. Deleting a project, or removing a repository or a board,
+then opens ready for its repositories. The pencil next to a project's name renames it (its slug stays
+the same). Deleting a project, or removing a repository or a board,
 asks first. On a phone the panel fills the screen and the list becomes a dropdown.
 
 ## Not built yet

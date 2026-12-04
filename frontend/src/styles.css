@@ -1023,6 +1023,23 @@ textarea {
   margin-top: 2px;
 }
 
+.projects-name,
+.projects-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.projects-rename-form {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.projects-rename-form .projects-input {
+  font-size: 16px;
+  font-weight: 600;
+}
+
 .projects-delete {
   display: inline-flex;
   align-items: center;
