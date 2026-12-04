@@ -100,7 +100,7 @@ export default function ProjectsPanel({
       await createProject({
         name: trimmed,
         slug: slug.trim() || slugFrom(trimmed),
-        owner_email: session.email,
+        owner_email: session.email ?? session.username ?? session.name,
       });
       setName("");
       setSlug("");
