@@ -168,8 +168,9 @@ def query_scope_problem(query, scope):
     if names & JIRA_DATA:
         if not scope.jira_projects:
             return "This project has no Jira projects, so the query must not match any Jira nodes."
-        keys = {project.rsplit("/", 1)[-1] for project in scope.jira_projects}
-        if "$jira_projects" not in code and not any(f"'{key}'" in query or f'"{key}"' in query for key in keys):
+        # Written in as "<site>/<KEY>" or as the key alone, always as the whole string.
+        named = {*scope.jira_projects, *(project.rsplit("/", 1)[-1] for project in scope.jira_projects)}
+        if "$jira_projects" not in code and not any(f"'{name}'" in query or f'"{name}"' in query for name in named):
             return ("The question is limited to the project's Jira projects, but this query does not "
                     "filter by $jira_projects. Keep every Jira issue to a project whose "
                     "site + '/' + key is IN $jira_projects.")

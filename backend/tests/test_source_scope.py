@@ -79,6 +79,17 @@ def test_jira_must_keep_to_the_projects_jira_projects():
     assert query_scope_problem("MATCH (jp:JiraProject {key: 'SCRUM'}) RETURN jp.name", SHOP_AND_SCRUM) is None
 
 
+@pytest.mark.parametrize("project, kept", [
+    ("acme.atlassian.net/SCRUM", True),     # the LLM often writes the full name in, instead of $jira_projects
+    ("acme.atlassian.net/SCRUM2", False),   # another project whose name starts the same
+    ("other.atlassian.net/SCRUM", False),   # another site's project with the same key
+])
+def test_a_jira_project_written_in_by_its_full_name(project, kept):
+    query = ("MATCH (u:JiraUser)-[:ASSIGNED_TO]->(i:JiraIssue)-[:IN]->(jp:JiraProject) "
+             f"WHERE jp.site + '/' + jp.key IN ['{project}'] RETURN u.display_name, count(i)")
+    assert (query_scope_problem(query, SHOP_AND_SCRUM) is None) is kept
+
+
 def test_a_jira_only_project_reads_no_code_but_may_reach_peoples_github_side():
     assert "no repositories" in query_scope_problem("MATCH (c:Commit) RETURN count(c)", SCRUM_ONLY)
     assert query_scope_problem(
