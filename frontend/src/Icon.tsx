@@ -22,6 +22,7 @@ const ICONS = {
       <circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none" />
     </>
   ),
+  pencil: <path d="M2.75 13.25l.6-2.9 7.6-7.6a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2l-7.6 7.6ZM9.75 4l2.25 2.25" />,
   trash: <path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9M6.75 6.75v4M9.25 6.75v4" />,
   restore: <path d="M3.5 6.5h6.25a3.25 3.25 0 0 1 0 6.5H6.5M5.75 4.25 3.5 6.5l2.25 2.25" />,
   chevron: <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />,
