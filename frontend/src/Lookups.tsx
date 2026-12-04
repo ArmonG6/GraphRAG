@@ -11,6 +11,8 @@ import Icon from "./Icon";
 const TOOL_LABELS: Record<string, string> = {
   search_commits_by_topic: "Searched commits by meaning",
   search_prs_by_topic: "Searched pull requests by meaning",
+  search_issues_by_topic: "Searched Jira issues",
+  issues_for_person: "Looked up the person's Jira issues",
   get_experts_for_component: "Looked up the component's experts",
   get_component_contributors: "Looked up the component's contributors",
   get_contributor_activity: "Looked up the person's activity",

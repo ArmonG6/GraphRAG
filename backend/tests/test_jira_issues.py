@@ -261,10 +261,11 @@ def test_without_a_selection_jira_is_searched_without_a_project_limit(monkeypatc
     assert calls == [{"projects": None}]
 
 
-def test_issue_ids_are_recorded_in_the_evidence():
+def test_an_issue_and_its_people_are_recorded_in_the_evidence():
     from app.llm.evidence import returned_ids
 
-    assert returned_ids([hit()]) == [f"{SITE}/SCRUM-52"]
+    # The answer cites the people too, so without them the app warns that no lookup returned them.
+    assert returned_ids([hit()]) == [f"{SITE}/SCRUM-52", "acc-armon", "acc-ada"]
 
 
 # --- A person's own issues ------------------------------------------------------------
