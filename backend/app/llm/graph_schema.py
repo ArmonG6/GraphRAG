@@ -97,7 +97,7 @@ NODES: tuple[NodeType, ...] = (
         "JiraSprint",
         ("jira_id", "name", "state", "goal", "start_date", "end_date", "complete_date", "site"),
         "state is future, active or closed. name is the site's own wording, e.g. \"SCRUM Sprint 2\", "
-        "so match with CONTAINS 'sprint 2' rather than equality.",
+        "so match with toLower(s.name) CONTAINS 'sprint 2' rather than equality.",
     ),
 )
 

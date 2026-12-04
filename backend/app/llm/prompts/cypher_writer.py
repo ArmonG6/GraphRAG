@@ -90,6 +90,16 @@ EXAMPLES: list[tuple[str, str]] = [
         "RETURN c.committed_at.year AS year, count(DISTINCT c) AS bug_fixes\n"
         "ORDER BY year",
     ),
+    (
+        "What got done in sprint 7, and by whom?",
+        "MATCH (i:JiraIssue)-[:IN_SPRINT]->(s:JiraSprint)\n"
+        "WHERE toLower(s.name) CONTAINS 'sprint 7'\n"
+        "OPTIONAL MATCH (u:JiraUser)-[:ASSIGNED_TO]->(i)\n"
+        "RETURN coalesce(u.display_name, 'unassigned') AS assignee, i.key AS issue, i.summary AS summary,\n"
+        "       i.status AS status\n"
+        "ORDER BY assignee, issue\n"
+        "LIMIT 25",
+    ),
 ]
 
 
