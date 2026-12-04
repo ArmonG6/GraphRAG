@@ -602,10 +602,35 @@ export default function ProjectsPanel({
 
       <div className="projects-body">
         <nav className="projects-nav" aria-label="Your projects">
-          <button type="button" className="projects-new" aria-current={creating} onClick={() => show("new")}>
+          <button
+            type="button"
+            className="projects-new"
+            aria-current={creating}
+            aria-label="New project"
+            onClick={() => show("new")}
+          >
             <Icon name="plus" />
-            New project
+            <span>
+              New<span className="projects-new-more"> project</span>
+            </span>
           </button>
+          {/* On a phone the list below is hidden and this dropdown takes its place. */}
+          {projects && projects.length > 0 && (
+            <select
+              className="projects-input projects-switch"
+              aria-label="Project"
+              value={creating ? "new" : String(shown?.id ?? "")}
+              onChange={(e) => show(e.target.value === "new" ? "new" : Number(e.target.value))}
+            >
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                  {project.id === selectedId ? " (in use)" : ""}
+                </option>
+              ))}
+              {creating && <option value="new">New project</option>}
+            </select>
+          )}
           {projects === null && <p className="projects-nav-note">Loading projects…</p>}
           {projects?.map((project) => {
             const working = [...project.repositories, ...project.boards].filter(running).length;

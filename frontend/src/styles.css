@@ -1329,6 +1329,92 @@ textarea {
   font-weight: 600;
 }
 
+/* The phone's project dropdown; the list does its job on wider screens. */
+.projects-switch {
+  display: none;
+}
+
+/* Phones and narrow windows: the panel fills the screen, the project list becomes a dropdown
+   beside "New project", and a row's buttons move under its name when they do not fit. */
+@media (max-width: 720px) {
+  .projects-dialog {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+  }
+
+  .projects-top {
+    padding: 14px 8px 12px 16px;
+  }
+
+  .projects-top p {
+    font-size: 13px;
+  }
+
+  .projects-error {
+    padding: 10px 16px;
+  }
+
+  .projects-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .projects-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    overflow: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .projects-nav .repo-option {
+    display: none;
+  }
+
+  .projects-switch {
+    display: block;
+    flex: 1 1 auto;
+    order: -1;
+    cursor: pointer;
+  }
+
+  .projects-new {
+    flex-shrink: 0;
+    margin-bottom: 0;
+  }
+
+  .projects-detail {
+    padding: 16px 16px 24px;
+  }
+
+  .projects-detail-head {
+    flex-wrap: wrap;
+  }
+
+  .projects-row {
+    flex-wrap: wrap;
+  }
+
+  .projects-row-main {
+    flex-basis: 180px;
+  }
+
+  .projects-row-actions {
+    margin-left: auto;
+  }
+}
+
+/* The smallest phones: "+ New" leaves the project dropdown room for a name. */
+@media (max-width: 400px) {
+  .projects-new-more {
+    display: none;
+  }
+}
+
 @media (max-width: 600px) {
   .repo-button .repo-owner {
     display: none;

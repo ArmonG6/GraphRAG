@@ -26,7 +26,7 @@ The feature is split so that the database, the API and the UI can change indepen
 | Schema | `backend/ingestion/projects.sql` | you want a different model. The API creates these tables the first time it needs them, so a database set up before projects needs no reload (`setup_db.py` would also wipe the GitHub data). Never dropped, like `sources.sql`. |
 | SQL | `backend/app/projects_store.py` | you want different queries or a different store. Every function takes an open cursor; nothing else imports psycopg2 for projects. |
 | Transport | `backend/app/projects_api.py` | you want a different API shape. One line in `app/api.py` (`app.include_router(projects_router)`) mounts it. |
-| UI | `frontend/src/api/projects.ts` + `frontend/src/ProjectsPanel.tsx` + `frontend/src/ProjectPicker.tsx` | you want a different screen. It adds no CSS. `App.tsx` keeps the chosen project and sends it with each question. |
+| UI | `frontend/src/api/projects.ts` + `frontend/src/ProjectsPanel.tsx` + `frontend/src/ProjectPicker.tsx` | you want a different screen. Its styles are the "Projects panel" block in `styles.css`. `App.tsx` keeps the chosen project and sends it with each question. |
 
 Nothing else in the codebase reads the projects tables, so a rewrite of any layer breaks only
 the layer below it.
@@ -127,7 +127,7 @@ per commit and per pull request**, charged to the OpenRouter key in `backend/.en
 box for a quick look at a repository you will not ask about. With Neo4j configured, the graph
 projection and the expertise scores run last.
 
-**Enrich** fills in summaries without ingesting again. It works through every commit and pull
+**Enrich** (the panel's "Summarise N missing") fills in summaries without ingesting again. It works through every commit and pull
 request still without a summary, in every repository, not only the one clicked.
 
 At most two ingestions run at once. A third add is refused with a 409 and nothing is stored,
@@ -135,14 +135,18 @@ so adding it again later works.
 
 How a run ended is kept on its source (`sources.last_synced_at` and `sources.last_error`)
 whichever step failed: the ingest, the summaries, the graph or the scores. The panel shows it as
-FAILED with the reason on hover, and a later successful run clears it. The runs themselves live
+Failed with the reason under the row, and a later successful run clears it. The runs themselves live
 in the API process, so a restart forgets them but not that record.
 
 ## In the app
 
-The header has a **Projects** button (four tiles). It opens a panel that lists your projects,
-creates one, and adds or removes repositories and Jira boards on it — a small, self-contained
-screen meant to be replaced rather than grown.
+The header has a **Projects** button (four tiles), and the project picker's menu has **Manage
+projects**. Both open a panel with your projects on the left and the chosen one on the right:
+its repositories and Jira boards, each with its status (Ingested, Ingesting or Summarising with
+the time and latest line, or Failed with the reason), and the forms that add more. It opens on
+the project picked in the header, and **New project** at the top of the list creates one, which
+then opens ready for its repositories. Deleting a project, or removing a repository or a board,
+asks first. On a phone the panel fills the screen and the list becomes a dropdown.
 
 ## Not built yet
 
@@ -150,4 +154,3 @@ screen meant to be replaced rather than grown.
 - A third ingestion is refused, not queued.
 - Projects need the GitHub tables: on a Jira-only database (`setup_db.py --source jira`) the
   project list cannot be read.
-- The UI uses the existing dialog and chip classes; it deliberately adds no styles.
