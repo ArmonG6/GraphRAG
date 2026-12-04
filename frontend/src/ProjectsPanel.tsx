@@ -36,6 +36,8 @@ export default function ProjectsPanel({
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
+  // The project created while the panel is open: it starts open, ready for its repositories.
+  const [createdId, setCreatedId] = useState<number | null>(null);
   const [repoUrl, setRepoUrl] = useState("");
   // On by default: without summaries and embeddings, "what changed about X" finds nothing.
   const [repoEnrich, setRepoEnrich] = useState(true);
@@ -53,6 +55,11 @@ export default function ProjectsPanel({
         project.repositories.some((repo) => pending(repo) || running(repo)) ||
         project.boards.some((board) => board.project_key !== null && pending(board)),
     ) ?? false;
+  // The project shown open: the one just created, else the one picked in the header, else the
+  // first (with All sources picked, or a selection that is no longer in the list).
+  const openId =
+    createdId ??
+    (projects?.some((project) => project.id === selectedId) ? selectedId : projects?.[0]?.id);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -97,11 +104,12 @@ export default function ProjectsPanel({
     const trimmed = name.trim();
     if (!trimmed) return;
     void run(async () => {
-      await createProject({
+      const created = await createProject({
         name: trimmed,
         slug: slug.trim() || slugFrom(trimmed),
         owner_email: session.email,
       });
+      setCreatedId(created.id);
       setName("");
       setSlug("");
       setSlugEdited(false);
@@ -244,7 +252,7 @@ export default function ProjectsPanel({
           <ul className="projects-list">
             {projects.map((project) => (
               <li key={project.id} className="projects-item">
-                <details open={project.id === projects[0]?.id}>
+                <details open={project.id === openId}>
                   <summary className="projects-head">
                     <strong>{project.name}</strong>{" "}
                     <span className="field-hint">
