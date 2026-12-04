@@ -167,7 +167,9 @@ TIPS: tuple[str, ...] = (
     "FOR points board -> project, so match it undirected or from the board.",
     "A Jira issue key is unique only per site: name one as site + '/' + key when the answer crosses sites.",
     "Jira issues are a separate source from the repositories: nothing links an issue to a commit, so "
-    "join the two through people (JiraUser)-[:SAME_PERSON_AS]-(:User), never by guessing.",
+    "join the two through people (JiraUser)-[:SAME_PERSON_AS]-(:User), never by guessing. Join them only "
+    "when the question also asks about commits, pull requests or code: many people have no SAME_PERSON_AS "
+    "link, and then their commits can't be counted, which doesn't mean they have none.",
 )
 
 
