@@ -196,6 +196,11 @@ running against the stub data with no database. `EMBEDDING_PROVIDER` must be the
 commits were embedded with, or every topic search stops with `EmbeddingModelMismatch` — check with
 `/health`, which reports `"model":"configured"` once a key is set.
 
+The sign-in page accepts a username and password. Choose **No account yet? Create one** the first
+time. Accounts live in rag_db in the `app_users` and `app_user_sessions` tables (created by
+`setup_db.py`, or by the API on first use). Passwords are stored as scrypt hashes, never in clear.
+The API must be running for sign-in to work, even with `VITE_USE_MOCK=true`.
+
 This terminal shows each step of every question: how it was classified, which commits the search
 found and how long each step took, how big the context for the LLM was, and how many of its facts
 the answer cites. Set `LOG_LEVEL=DEBUG` in `backend/.env` to also print the full text the LLM reads

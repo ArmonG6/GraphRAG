@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactElement } from "react";
-import { isWorkEmail, lastMethod, signIn, type Session, type SignInMethod } from "./api/session";
+import { register, logIn } from "./api/auth";
+import { isWorkEmail, lastMethod, saveSession, signIn, type Session, type SignInMethod } from "./api/session";
 import CgiLogo from "./CgiLogo";
 import Icon from "./Icon";
 import ThemeSwitch from "./ThemeSwitch";
@@ -107,7 +108,7 @@ function GitHubMark() {
   );
 }
 
-const PROVIDERS: { method: Exclude<SignInMethod, "email">; label: string; Mark: () => ReactElement }[] = [
+const PROVIDERS: { method: "microsoft" | "github"; label: string; Mark: () => ReactElement }[] = [
   { method: "microsoft", label: "Continue with Microsoft", Mark: MicrosoftMark },
   { method: "github", label: "Continue with GitHub", Mark: GitHubMark },
 ];
@@ -119,10 +120,37 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
   // The address a sign-in link was "sent" to: shows the check-your-inbox step.
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [last] = useState(lastMethod);
+  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
 
-  async function continueWith(method: SignInMethod) {
+  async function continueWith(method: Exclude<SignInMethod, "password">) {
     setBusy(method);
     onSignedIn(await signIn(method, sentTo ?? undefined));
+  }
+
+  async function submitPassword(e: FormEvent) {
+    e.preventDefault();
+    setFormError(null);
+    setBusy("password");
+    try {
+      const account =
+        mode === "register" ? await register(username, password, displayName) : await logIn(username, password);
+      onSignedIn(
+        saveSession({
+          name: account.user.display_name,
+          username: account.user.username,
+          method: "password",
+          token: account.token,
+          signedInAt: new Date().toISOString(),
+        }),
+      );
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Sign-in failed.");
+      setBusy(null);
+    }
   }
 
   function sendLink(e: FormEvent) {
@@ -179,8 +207,79 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
             </>
           ) : (
             <>
-              <h2>Sign in</h2>
-              <p className="login-lead">Use your company account to reach your organization's repositories.</p>
+              <h2>{mode === "register" ? "Create an account" : "Sign in"}</h2>
+              <p className="login-lead">
+                {mode === "register"
+                  ? "Choose a username and password. They are stored in this app's database."
+                  : "Sign in with your username and password."}
+              </p>
+
+              <form className="login-email" onSubmit={submitPassword} noValidate>
+                <label htmlFor="login-username">Username</label>
+                <input
+                  id="login-username"
+                  autoComplete="username"
+                  placeholder="ada.park"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  disabled={busy !== null}
+                />
+                {mode === "register" && (
+                  <>
+                    <label htmlFor="login-display-name">Display name (optional)</label>
+                    <input
+                      id="login-display-name"
+                      autoComplete="name"
+                      placeholder="Ada Park"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      disabled={busy !== null}
+                    />
+                  </>
+                )}
+                <label htmlFor="login-password">Password</label>
+                <input
+                  id="login-password"
+                  type="password"
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
+                  placeholder={mode === "register" ? "At least 8 characters" : ""}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  aria-invalid={formError !== null}
+                  aria-describedby={formError ? "login-password-error" : undefined}
+                  disabled={busy !== null}
+                />
+                {formError && (
+                  <p id="login-password-error" className="login-error" role="alert">
+                    <Icon name="alert" />
+                    {formError}
+                  </p>
+                )}
+                <button className="login-primary" disabled={busy !== null || !username.trim() || !password}>
+                  {busy === "password" ? (
+                    <span className="spinner" aria-label="Signing in" />
+                  ) : mode === "register" ? (
+                    "Create account"
+                  ) : (
+                    "Sign in"
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="login-text-button"
+                  onClick={() => {
+                    setMode(mode === "register" ? "signin" : "register");
+                    setFormError(null);
+                  }}
+                  disabled={busy !== null}
+                >
+                  {mode === "register" ? "Already have an account? Sign in" : "No account yet? Create one"}
+                </button>
+              </form>
+
+              <div className="login-divider">
+                <span>or use a demo sign-in</span>
+              </div>
 
               <div className="login-providers">
                 {PROVIDERS.map(({ method, label, Mark }) => (
@@ -245,7 +344,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (session: Session) =
             No access yet? <a href="mailto:">Request access</a> from your administrator.
           </p>
         </div>
-        <p className="login-demo-note">Demo sign-in: no account is checked.</p>
+        <p className="login-demo-note">Microsoft, GitHub and email sign-in are demo only: no account is checked.</p>
         <ThemeSwitch />
       </main>
     </div>

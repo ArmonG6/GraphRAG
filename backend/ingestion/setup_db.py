@@ -30,11 +30,11 @@ HERE = Path(__file__).resolve().parent
 SOURCES = ("github", "jira", "both")
 
 FILES = {
-    "github": ["sources.sql", "schema.sql", "projects.sql"],
-    "jira": ["sources.sql", "jira_schema.sql"],
+    "github": ["sources.sql", "app_users.sql", "schema.sql", "projects.sql"],
+    "jira": ["sources.sql", "app_users.sql", "jira_schema.sql"],
     # projects.sql references public.users and public.repositories, so it needs the GitHub
     # schema; the resolved-board view needs the Jira one, and lives in the join file.
-    "both": ["sources.sql", "schema.sql", "jira_schema.sql", "projects.sql", "jira_github_join.sql"],
+    "both": ["sources.sql", "app_users.sql", "schema.sql", "jira_schema.sql", "projects.sql", "jira_github_join.sql"],
 }
 
 

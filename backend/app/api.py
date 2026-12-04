@@ -18,11 +18,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TextIO
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app import auth
 from app.llm.chain import PipelineState, answer_question, evidence_for
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
@@ -119,8 +120,8 @@ app.include_router(projects_router)
 # selecting a source, DELETE for removing a source or unlinking a repository from a project.
 # A missing method here fails at the browser's preflight, which surfaces as "unreachable".
 app.add_middleware(
-    CORSMiddleware, allow_origins=CORS_ORIGINS,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Content-Type"],
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -271,6 +272,92 @@ def update_source(source_id: int, request: SourceUpdate) -> Source:
         return Source(**row)
     finally:
         conn.close()
+
+
+# --- Accounts: local username and password (app/auth.py) -------------------------------
+
+class AccountUser(BaseModel):
+    id: int
+    username: str
+    display_name: str
+
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str | None = Field(default=None, max_length=80, description="Defaults to the username.")
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class AccountResponse(BaseModel):
+    token: str = Field(description="Send as 'Authorization: Bearer <token>'. Valid for 14 days.")
+    user: AccountUser
+
+
+def _accounts():
+    """A rag_db connection for the account routes, or a 503 when it cannot be reached. Creates the users tables if missing."""
+    conn, _sources = _registry()
+    try:
+        auth.ensure_schema(conn)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+@app.post("/auth/register", response_model=AccountResponse, status_code=201)
+def register(request: RegisterRequest) -> AccountResponse:
+    try:
+        username = auth.normalize_username(request.username)
+        auth.check_password(request.password)
+    except auth.AuthError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    conn = _accounts()
+    try:
+        with conn.cursor() as cur:
+            try:
+                user = auth.create_user(cur, username, request.password,
+                                        (request.display_name or "").strip() or username)
+            except auth.UsernameTaken:
+                raise HTTPException(status_code=409, detail="That username is taken.")
+            token = auth.open_session(cur, user["id"])
+        conn.commit()
+    finally:
+        conn.close()
+    return AccountResponse(token=token, user=AccountUser(**user))
+
+
+@app.post("/auth/login", response_model=AccountResponse)
+def login(request: LoginRequest) -> AccountResponse:
+    conn = _accounts()
+    try:
+        with conn.cursor() as cur:
+            user = auth.authenticate(cur, request.username, request.password)
+            if user is None:
+                raise HTTPException(status_code=401, detail="Wrong username or password.")
+            token = auth.open_session(cur, user["id"])
+        conn.commit()
+    finally:
+        conn.close()
+    return AccountResponse(token=token, user=AccountUser(**user))
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(authorization: str | None = Header(default=None)) -> Response:
+    token = auth.token_from_header(authorization)
+    if token is not None:
+        conn = _accounts()
+        try:
+            with conn.cursor() as cur:
+                auth.close_session(cur, token)
+            conn.commit()
+        finally:
+            conn.close()
+    return Response(status_code=204)
 
 
 FAILED_DETAIL = "The answer could not be generated. Check the backend logs."
