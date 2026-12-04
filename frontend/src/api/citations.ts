@@ -1,7 +1,7 @@
 import type { Citation } from "./types";
 
 // Same tag set as TAG_PATTERN in backend/app/llm/context.py.
-const TAG_RE = /\[((?:Contributor|Commit|PR|Component|File|Row)\d+)\]/g;
+const TAG_RE = /\[((?:Contributor|Commit|PR|Component|File|Issue|Row)\d+)\]/g;
 
 export type AnswerPart = { type: "text"; text: string } | { type: "citation"; citation: Citation };
 

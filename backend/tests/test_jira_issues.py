@@ -1,6 +1,7 @@
 """Jira issues in the answer pipeline: the search query, the hits, and how they are cited."""
 
 import importlib
+import re
 from datetime import date, datetime, timezone
 
 import dotenv
@@ -74,6 +75,25 @@ def test_duplicate_words_are_searched_once():
 
 def test_the_graph_loader_and_the_search_agree_on_the_index_name():
     assert sync_jira_graph.ISSUE_INDEX == neo4j_issues.ISSUE_INDEX
+
+
+# The variables in the issue queries, and the loader step that writes those nodes.
+QUERY_NODES = {"i": "jira_issues", "p": "jira_projects", "s": "jira_sprints", "a": "jira_users", "r": "jira_users"}
+
+
+def saved_properties(step):
+    """The properties sync_jira_graph gives a node: its columns, with "id" saved as pg_id."""
+    _label, select = sync_jira_graph.NODE_STEPS[step]
+    columns = select.removeprefix("SELECT ").split(" FROM ")[0].split(",")
+    return {re.split(r"[.\s]", column.strip())[-1] for column in columns} - {"id"} | {"pg_id"}
+
+
+@pytest.mark.parametrize("query", ["SEARCH_ISSUES", "PERSON_ISSUES", "ISSUES_BY_KEY", "SPRINT_ISSUES"])
+def test_the_issue_queries_read_only_what_the_graph_loader_saves(query):
+    # Neo4j returns null for a property no node has, so a wrong name reads as "assigned to nobody".
+    read = re.findall(r"\b([ipsar])\.(\w+)", getattr(neo4j_issues, query))
+    assert read
+    assert [f"{node}.{name}" for node, name in read if name not in saved_properties(QUERY_NODES[node])] == []
 
 
 def test_importing_the_graph_loaders_leaves_the_environment_alone(monkeypatch):
@@ -241,10 +261,11 @@ def test_without_a_selection_jira_is_searched_without_a_project_limit(monkeypatc
     assert calls == [{"projects": None}]
 
 
-def test_issue_ids_are_recorded_in_the_evidence():
+def test_an_issue_and_its_people_are_recorded_in_the_evidence():
     from app.llm.evidence import returned_ids
 
-    assert returned_ids([hit()]) == [f"{SITE}/SCRUM-52"]
+    # The answer cites the people too, so without them the app warns that no lookup returned them.
+    assert returned_ids([hit()]) == [f"{SITE}/SCRUM-52", "acc-armon", "acc-ada"]
 
 
 # --- A person's own issues ------------------------------------------------------------
