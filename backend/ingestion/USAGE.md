@@ -216,7 +216,7 @@ one step, `--wipe` deletes only the Jira nodes.
 
 ## The sources registry
 
-`public.sources` (created by `sources.sql`, applied by `setup_db.py`) lists every repository and Jira
+`public.sources` (created by `sources.sql`; the API and `run.py` create it when it is missing) lists every repository and Jira
 project that has been ingested, whether it is selected (the ones questions are answered from), and
 when it last synced. The API reads and writes it (`GET/POST /sources`, `PATCH /sources/{id}`), and
 `run.py --all` ingests everything selected.
@@ -229,24 +229,72 @@ list.
 `backend/app/ingest_jobs.py` runs the same commands for you, one background job per source:
 
 ```bash
-curl -X POST localhost:8000/sources/1/ingest          # start (202), one process, background
-curl "localhost:8000/sources/1/ingest?enrich=true"    # ... and summarize every commit (LLM, slow)
-curl localhost:8000/ingest                            # how it is going
+curl -X POST localhost:8000/sources/1/ingest                  # start (202), one process, background
+curl -X POST "localhost:8000/sources/1/ingest?enrich=true"    # ... and summarize every commit (LLM, slow)
+curl localhost:8000/ingest                                    # how it is going
 ```
 
 In the UI, adding a repository or Jira project starts it, and clicking a row that says
 "not ingested yet" or "failed" starts (or retries) it. The row then shows "ingesting now…"
 and finally "synced …" or "failed: <why>".
 
-What runs is `run.py --source github|jira …` followed by the graph projection
-(`sync_github_graph.py` / `sync_jira_graph.py`) **when `NEO4J_URI` is set** — without Neo4j
-there is nowhere to project to, and the job still counts as successful.
+What runs, one step after another:
+
+1. `run.py --source github|jira …`, the ingest itself (a repository's with `--skip-enrich`:
+   its summaries are the next step, so the panel can tell the two apart);
+2. with `enrich=true`: `enrich.py`, `summarize_prs.py` and `embed_summaries` (one LLM call per
+   commit and per pull request still without a summary, in every repository);
+3. **when `NEO4J_URI` is set**: the graph projection (`sync_github_graph.py` /
+   `sync_jira_graph.py`), then `expertise.py` for a repository. Without Neo4j there is nowhere
+   to project to, and the job still counts as successful.
+
+At most two jobs run at once; a third is refused (409) rather than queued.
 
 The API process needs the same settings the command needs: `PGPASSWORD` or `PG_DSN`, and
 `GITHUB_TOKEN` (pull requests cost about 4 requests each; without a token the run stops at
 60 requests an hour, keeps the commits, and says so). Jobs live in the API process: restart
 it and `/ingest` is empty, while `sources.last_synced_at` and `sources.last_error` keep the
-lasting record.
+lasting record. `run.py` writes them for its own step, and the API writes them again when the
+whole job ends, so a failure in a later step (a summary, the graph) is recorded too, and a later
+successful run clears it.
+
+## Projects
+
+A **project** is a workspace one person owns, holding any number of repositories and any number of
+Jira boards. It is app data, not ingested data, so it survives a schema reload.
+
+| Table | What it holds |
+|---|---|
+| `projects` | `owner_email` (the signed-in user), `owner_id` (their GitHub account, when known), `slug`, `name`, `description` |
+| `project_repositories` | which repositories are in it, by name (`owner/name`), so one can be added before it is ingested — many-to-many, so a repository can be in several projects |
+| `project_jira_boards` | which Jira boards are in it, as `(site, board_jira_id)`, with the board's `jira_project_key` |
+
+```sql
+-- one project with a repository and a board (the app does this through /projects)
+INSERT INTO projects (owner_email, slug, name) VALUES ('you@example.com', 'contrib', 'Contribution Intelligence');
+INSERT INTO project_repositories (project_id, full_name)
+  SELECT p.id, 'ArmonG6/GraphRAG' FROM projects p WHERE p.slug = 'contrib';
+INSERT INTO project_jira_boards (project_id, site, board_jira_id, jira_project_key)
+  SELECT p.id, 'nischalkharel7.atlassian.net', 1, 'SCRUM' FROM projects p WHERE p.slug = 'contrib';
+
+-- the boards, resolved to their names (with the Jira project they belong to)
+SELECT * FROM public.project_jira_boards_resolved WHERE project_slug = 'contrib';
+```
+
+**Why the references are loose.** `users`, `repositories` and `jira.boards` are all dropped and
+recreated by `schema.sql` and `jira_schema.sql`. A foreign key from a project into any of them would
+either make those reloads fail or take the projects down with them. So a project stores the ids and
+joins with `LEFT JOIN`: a board that was never ingested, or a repository that has not been
+re-ingested yet, simply has no matching row — the project keeps its membership, and the join starts
+resolving again as soon as the data is back. Repository ids come from GitHub and do not change
+between ingests.
+
+The API applies `projects.sql` the first time a projects request finds its tables missing, so a
+database set up before projects gets them without a reload; do not run `setup_db.py` for them, it
+also wipes the GitHub data. On a new database, `python setup_db.py --source github|both` applies it
+after the schema; `--source jira` does not, because a project needs the GitHub tables. The API, the
+UI and the layers that can be replaced on their own are described in
+[`docs/projects.md`](../../docs/projects.md).
 
 ## Several repositories and projects at once
 
@@ -293,6 +341,7 @@ Tables for each source are created by `setup_db.py`:
 | Source | File | Where the tables live |
 |---|---|---|
 | Registry | `sources.sql` | `public.sources` (never dropped; see above) |
+| Projects | `projects.sql` | `public.projects` + the repository and board links (never dropped) |
 | GitHub | `schema.sql` | `public` |
 | Jira | `jira_schema.sql` | `jira` schema |
 | Join | `jira_github_join.sql` | view `jira.user_github_commits` (email match) |

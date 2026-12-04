@@ -10,9 +10,34 @@ export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 /** Called with each event before the final answer: steps, then the answer's text as it is written. */
 export type OnProgress = (event: Exclude<ProgressEvent, { type: "answer" | "error" }>) => void;
 
+/** A request the backend refused, with its status and its `detail` when it sent one. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+
+  constructor(status: number, detail: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 async function failure(res: Response): Promise<Error> {
-  const detail = await res.text().catch(() => "");
-  return new Error(`Request failed (${res.status})${detail ? `: ${detail}` : ""}`);
+  const body = await res.text().catch(() => "");
+  try {
+    // The backend's own explanation ({"detail": "..."}) is written for people: show it as is.
+    const parsed = JSON.parse(body) as { detail?: unknown };
+    if (typeof parsed.detail === "string") return new ApiError(res.status, parsed.detail, parsed.detail);
+  } catch {
+    // not JSON: fall through to the status and the text
+  }
+  return new ApiError(res.status, body, `Request failed (${res.status})${body ? `: ${body}` : ""}`);
+}
+
+/** The backend's answer when a question names a project that no longer exists. */
+export function isMissingProject(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && err.detail.startsWith("No project with id");
 }
 
 /** The plain endpoint: no progress, one JSON answer. */

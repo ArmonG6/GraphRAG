@@ -27,9 +27,10 @@ from app import auth
 from app.llm.chain import PipelineState, answer_question, evidence_for
 from app.llm.context_assembly import Citation, PathEdge, PathNode
 from app.llm.evidence import Evidence
-from app.llm.llm_provider import FakeChatModel, get_chat_model
+from app.llm.llm_provider import FakeChatModel, ModelUnavailable, get_chat_model
 from app.llm.progress import stream_question
-from app.ingest_jobs import JobRunner
+from app.jobs import ingestions
+from app.projects_api import router as projects_router
 from app.llm.prompts.followup_rewriter import Turn
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,11 @@ class ChatRequest(BaseModel):
     selection: Selection | None = Field(
         default=None,
         description="Sources selected in the app. Without it the answer may use everything in the graph.",
+    )
+    project: int | None = Field(
+        default=None,
+        description="A project (projects.sql) to answer from: its repositories and Jira boards. "
+                    "Outranks `selection`.",
     )
 
 
@@ -109,9 +115,12 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="GraphRAG expertise API", lifespan=lifespan)
-# GET for the sources list, POST for a question, PATCH for selecting a source.
+app.include_router(projects_router)
+# Every method the UI uses: GET for the lists, POST for a question or an ingestion, PATCH for
+# selecting a source, DELETE for removing a source or unlinking a repository from a project.
+# A missing method here fails at the browser's preflight, which surfaces as "unreachable".
 app.add_middleware(
-    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH"],
+    CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
@@ -177,11 +186,11 @@ class JobsResponse(BaseModel):
     jobs: list[IngestJob] = Field(default_factory=list)
 
 
-UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and run "
-               "python setup_db.py --source both in backend/ingestion.")
+# Not setup_db.py: public.sources is created on first use, and setup_db.py wipes the data.
+UNAVAILABLE = ("The sources registry is not reachable. Start Postgres and check PG_DSN in "
+               "backend/.env.")
 
-# One runner per API process. Jobs live in memory: see app/ingest_jobs.py.
-ingestions = JobRunner()
+# ingestions: the one runner for this process; see app/jobs.py.
 
 
 def _registry():
@@ -390,17 +399,54 @@ def chat(request: ChatRequest) -> ChatResponse:
     try:
         history = [Turn(turn.role, turn.content) for turn in request.history]
         state = answer_question(request.question, chat_model(), history=history,
-                                scope=to_scope(request.selection))
+                                scope=to_scope(request.selection, request.project))
     except HTTPException:
         raise  # no model configured: 503, not "the answer could not be generated"
+    except ModelUnavailable as error:
+        # The model could not be called (key, credit, network): say which, not "unsupported".
+        log.warning("Model unavailable for question %r: %s", request.question, error.__cause__)
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception:
         log.exception("Pipeline failed for question %r", request.question)
         raise HTTPException(status_code=502, detail=FAILED_DETAIL)
     return to_response(state)
 
 
-def to_scope(selection: Selection | None):
-    """The request's selection as the pipeline's Scope; None (everything) when it is absent or empty."""
+def project_scope(project_id: int):
+    """
+    A project's repositories and Jira projects, as the retrieval Scope. 404 for an unknown
+    project, 422 for one with nothing in it yet.
+    """
+    from app import projects_api, projects_store
+    from retrieval.scope import Scope
+
+    # The projects connection, not the registry's: it also creates the projects tables when
+    # missing, so an unknown project is always this 404 rather than a missing-table 500.
+    conn = projects_api._connection()
+    try:
+        with conn, conn.cursor() as cur:
+            resolved = projects_store.project_scope(cur, project_id)
+    finally:
+        conn.close()
+    if resolved is None:
+        raise HTTPException(status_code=404, detail=f"No project with id {project_id}.")
+    scope = Scope.from_selection(resolved["repos"], resolved["jira_projects"])
+    if scope.is_everything:
+        # An empty scope means "everything" to retrieval, so answering would quietly use
+        # repositories that are not in the project. Say so instead, before any model call.
+        name = resolved.get("name") or "This project"
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name} has nothing to answer from yet. Add a repository, or a Jira board "
+                   "with its project key, in Projects, or pick All sources.",
+        )
+    return scope
+
+
+def to_scope(selection: Selection | None, project_id: int | None = None):
+    """The request's scope: its project if it named one, else its selection, else everything."""
+    if project_id is not None:
+        return project_scope(project_id)
     if selection is None:
         return None
     from retrieval.scope import Scope
@@ -416,6 +462,9 @@ def _progress_lines(question: str, history: list[Turn], scope=None) -> Iterator[
             if event["type"] == "done":
                 event = {"type": "answer", "response": to_response(event["state"]).model_dump(mode="json")}
             yield json.dumps(event) + "\n"
+    except ModelUnavailable as error:
+        log.warning("Model unavailable for question %r: %s", question, error.__cause__)
+        yield json.dumps({"type": "error", "message": str(error)}) + "\n"
     except Exception:
         log.exception("Pipeline failed for question %r", question)
         yield json.dumps({"type": "error", "message": FAILED_DETAIL}) + "\n"
@@ -431,7 +480,8 @@ def chat_stream(request: ChatRequest) -> StreamingResponse:
     """
     history = [Turn(turn.role, turn.content) for turn in request.history]
     chat_model()  # 503 before any of the stream is sent
-    return StreamingResponse(_progress_lines(request.question, history, to_scope(request.selection)),
+    return StreamingResponse(
+        _progress_lines(request.question, history, to_scope(request.selection, request.project)),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from app.llm.graph_schema import GRAPH_SCHEMA
+from app.llm.llm_provider import raise_if_unavailable
 from retrieval.models import QueryResult
 
 log = logging.getLogger(__name__)
@@ -100,16 +101,51 @@ def _example_messages() -> list[BaseMessage]:
     return messages
 
 
+def scope_lines(scope) -> list[str]:
+    """
+    What the writer is told when the question is limited to a project or a selection of
+    sources (retrieval.scope.Scope). The query receives them as $repos and $jira_projects.
+    """
+    if scope is None or scope.is_everything:
+        return []
+    lines = ["Answer only from the sources this question is about. They are given to the query as "
+             "parameters: write $repos and $jira_projects themselves in the query, never the names."]
+    if scope.repos:
+        lines.append(
+            f"$repos holds the repositories {', '.join(scope.repos)}. Match only commits, pull requests, "
+            "files, components, repositories and people's work in these, each reached through its "
+            "repository, e.g. (c:Commit)-[:IN]->(r:Repository) WHERE r.full_name IN $repos, or for a "
+            "component k.repo IN $repos. Count a person's work through those, never with the Contributor "
+            "totals (commit_count, pr_count, review_count, first_active, last_active), which cover every "
+            "repository."
+        )
+    else:
+        lines.append("$repos is empty: match no commits, pull requests, files, components or repositories.")
+    if scope.jira_projects:
+        lines.append(
+            f"$jira_projects holds the Jira projects {', '.join(scope.jira_projects)} (site/KEY). Match only "
+            "Jira issues of these, e.g. (i:JiraIssue)-[:IN]->(jp:JiraProject) "
+            "WHERE jp.site + '/' + jp.key IN $jira_projects."
+        )
+    else:
+        lines.append("$jira_projects is empty: match no Jira nodes.")
+    return lines
+
+
 def build_messages(question: str, *, today: date, repo: str | None = None, names: Sequence[str] = (),
-                   failed: QueryResult | None = None) -> list[BaseMessage]:
+                   failed: QueryResult | None = None, scope=None) -> list[BaseMessage]:
     """The prompt: rules and schema, the examples, the question, and a failed attempt if there was one.
 
     `names` says which people and components the question means, with their IDs in the graph.
+    `scope` limits the question to a project's sources (scope_lines); without one, the
+    classifier's `repo` guess is passed on as a hint.
     """
     about = [f"Today is {today.isoformat()}."]
-    if repo:
+    limits = scope_lines(scope)
+    if repo and not limits:
         about.append(f"The question is about the repository {repo}.")
     about.extend(names)
+    about.extend(limits)
     messages = [SystemMessage(content=SYSTEM_PROMPT), *_example_messages(),
                 HumanMessage(content=f"{question}\n\n(" + "\n".join(about) + ")")]
     if failed is not None and failed.error is not None:
@@ -122,16 +158,18 @@ def build_messages(question: str, *, today: date, repo: str | None = None, names
 
 
 def write_cypher(question: str, llm: BaseChatModel, *, today: date, repo: str | None = None,
-                 names: Sequence[str] = (), failed: QueryResult | None = None) -> str | None:
-    """The LLM's query for `question`, or None if it wrote none. Never raises.
+                 names: Sequence[str] = (), failed: QueryResult | None = None, scope=None) -> str | None:
+    """The LLM's query for `question`, or None if it wrote none.
 
-    `failed` is the previous attempt, to have the LLM fix it. An LLM failure or an empty
-    query returns None, so the caller can stop instead of running nothing.
+    `failed` is the previous attempt, to have the LLM fix it. `scope` limits the question to a
+    project's sources. An answer that cannot be read, or an empty query, returns None, so the
+    caller can stop instead of running nothing. A call that fails outright raises ModelUnavailable.
     """
-    messages = build_messages(question, today=today, repo=repo, names=names, failed=failed)
+    messages = build_messages(question, today=today, repo=repo, names=names, failed=failed, scope=scope)
     try:
         result = llm.with_structured_output(CypherQuery).invoke(messages)
-    except Exception:  # noqa: BLE001 -- any LLM/parse failure means no query
+    except Exception as error:  # noqa: BLE001 -- an unreadable answer means no query
+        raise_if_unavailable(error)
         log.warning("Writing a Cypher query failed for %r", question, exc_info=True)
         return None
     return result.query.strip() or None

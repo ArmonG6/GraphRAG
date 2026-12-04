@@ -33,4 +33,27 @@ LEFT JOIN public.users gu
   ON gu.id = c.author_id
 WHERE j.email_address IS NOT NULL;
 
+-- Which Jira boards belong to each project (projects.sql). The board is a loose
+-- reference, so LEFT JOIN: a board that was removed from Jira, or not ingested yet,
+-- keeps its row here and simply has no name.
+CREATE OR REPLACE VIEW public.project_jira_boards_resolved AS
+SELECT
+    p.id            AS project_id,
+    p.slug          AS project_slug,
+    p.name          AS project_name,
+    p.owner_email,
+    pb.site,
+    pb.board_jira_id,
+    b.uid           AS board_uid,          -- NULL until that board is ingested
+    b.name          AS board_name,
+    b.type          AS board_type,
+    jp.uid          AS jira_project_uid,
+    jp.key          AS jira_project_key,
+    jp.name         AS jira_project_name
+FROM public.projects p
+JOIN public.project_jira_boards pb ON pb.project_id = p.id
+LEFT JOIN jira.boards b
+       ON b.site = pb.site AND b.jira_id = pb.board_jira_id
+LEFT JOIN jira.projects jp ON jp.uid = b.project_uid;
+
 COMMIT;

@@ -145,8 +145,6 @@ def test_reviews_and_other_peoples_comments_are_never_read():
 
 def test_the_answer_has_the_same_fields_as_a_commit_summary():
     # so the graph loader flattens it into llm_summary, llm_category and so on, as for commits
-    # (not imported here: sync_github_graph.py loads backend/.env when imported, which would
-    # point every later test at the real databases)
     assert set(PullRequestAnalysis.model_fields) == set(enrich.CommitAnalysis.model_fields)
 
 

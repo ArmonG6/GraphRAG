@@ -21,15 +21,20 @@ from pathlib import Path
 
 import psycopg2
 
-from ingest import DB, load_settings
+try:                     # imported as ingestion.setup_db (tests)
+    from .ingest import DB, load_settings
+except ImportError:      # run as a script from this folder
+    from ingest import DB, load_settings
 
 HERE = Path(__file__).resolve().parent
 SOURCES = ("github", "jira", "both")
 
 FILES = {
-    "github": ["sources.sql", "app_users.sql", "schema.sql"],
+    "github": ["sources.sql", "app_users.sql", "schema.sql", "projects.sql"],
     "jira": ["sources.sql", "app_users.sql", "jira_schema.sql"],
-    "both": ["sources.sql", "app_users.sql", "schema.sql", "jira_schema.sql", "jira_github_join.sql"],
+    # projects.sql references public.users and public.repositories, so it needs the GitHub
+    # schema; the resolved-board view needs the Jira one, and lives in the join file.
+    "both": ["sources.sql", "app_users.sql", "schema.sql", "jira_schema.sql", "projects.sql", "jira_github_join.sql"],
 }
 
 
@@ -57,7 +62,8 @@ def main():
     listed = ", ".join(files)
     print(f"Source: {source}  files: {listed}")
     print("These files drop their existing tables first: " + ", ".join(wipes))
-    print("sources.sql only adds what is missing, so the source registry survives a reload.")
+    print("sources.sql and projects.sql only add what is missing, so the source registry")
+    print("and the projects (with their repositories and boards) survive a reload.")
     if not args.yes:
         if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
             sys.exit("Cancelled.")

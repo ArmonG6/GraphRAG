@@ -51,18 +51,27 @@ import json
 import os
 import sys
 import uuid
+from pathlib import Path
 
 import psycopg
 from neo4j import GraphDatabase
 from psycopg import sql
 from psycopg.rows import dict_row
 
-try:
-    from dotenv import load_dotenv
+ENV_FILE = Path(__file__).resolve().parents[1] / ".env"  # backend/.env
 
-    load_dotenv()
-except ImportError:
-    pass
+
+def load_env() -> None:
+    """
+    Read backend/.env into the environment. Settings already set in the terminal win.
+    Called when the script runs, not on import, so tests never pick up real keys.
+    """
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # python-dotenv is optional: plain environment variables still work
+        return
+    load_dotenv(ENV_FILE, override=False)
+
 
 AURA_FREE_NODE_LIMIT = 200_000
 AURA_FREE_REL_LIMIT = 400_000
@@ -336,6 +345,7 @@ def main():
     ap.add_argument("--wipe", action="store_true", help="delete ALL data in the Neo4j database first")
     ap.add_argument("--dry-run", action="store_true", help="show counts and exit")
     args = ap.parse_args()
+    load_env()
 
     def need(var: str) -> str:
         val = os.environ.get(var)

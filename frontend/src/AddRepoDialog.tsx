@@ -82,7 +82,7 @@ export default function AddRepoDialog({ existing, registry, onAdd, onAdded, onCl
       return;
     }
     if (!registry) {
-      setError("Jira projects need the backend: start it with Postgres, and run setup_db.py in backend/ingestion.");
+      setError("Jira projects need the backend: start it, and Postgres, and check PG_DSN in backend/.env.");
       return;
     }
     setBusy(true);

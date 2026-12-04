@@ -5,7 +5,7 @@
 // GET /sources (backend/app/api.py):
 //
 //   { available: true,  sources: [{ id, kind: "github" | "jira", external_id, label, ... }] }
-//   { available: false, sources: [], error: "Start Postgres and run setup_db.py ..." }
+//   { available: false, sources: [], error: "... Start Postgres and check PG_DSN ..." }
 //
 // When the registry cannot be read, the app keeps working: `available` is false, the caller
 // falls back to the demo repositories in api/repos.ts, and selection stays in this browser.

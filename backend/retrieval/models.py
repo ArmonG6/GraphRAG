@@ -24,6 +24,7 @@ QueryErrorKind = Literal[
     "connection",  # Neo4j unreachable, bad credentials, or driver not configured
     "database",    # any other Neo4j error (unknown label/property type errors, etc.)
     "internal",    # unexpected bug in our code; details are logged
+    "scope",       # never run: it doesn't keep to the project the question is limited to
 ]
 
 # GitHub review states we keep. PENDING (unsubmitted draft) reviews are not ingested.
