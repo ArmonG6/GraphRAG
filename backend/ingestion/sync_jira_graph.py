@@ -81,7 +81,7 @@ NODE_STEPS = {
     ),
     "jira_issues": (
         "JiraIssue",
-        "SELECT i.uid AS id, i.site, i.key, i.summary, i.priority, i.resolution, "
+        "SELECT i.uid AS id, i.site, i.key, i.summary, i.description, i.priority, i.resolution, "
         "i.story_points, i.labels, i.due_date, i.created_at, i.updated_at, i.resolved_at, "
         "i.url, s.name AS status, t.name AS issue_type "
         "FROM jira.issues i "

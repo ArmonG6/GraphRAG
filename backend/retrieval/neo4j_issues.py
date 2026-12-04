@@ -51,8 +51,8 @@ RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
        i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
        i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
        i.pg_id AS uid, score,
-       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
-       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+       a.pg_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.pg_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
 ORDER BY score DESC, key
 LIMIT $limit
 """
@@ -78,8 +78,8 @@ RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
        i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
        i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
        i.pg_id AS uid, 1.0 AS score, type(rel) AS relation,
-       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
-       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+       a.pg_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.pg_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
 ORDER BY i.resolved_at IS NOT NULL, coalesce(i.updated_at, i.created_at) DESC, i.key
 LIMIT $limit
 """
@@ -148,8 +148,8 @@ RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
        i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
        i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
        i.pg_id AS uid, 2.0 AS score,
-       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
-       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+       a.pg_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.pg_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
 LIMIT $limit
 """
 
@@ -171,8 +171,8 @@ RETURN i.key AS key, i.site AS site, p.key AS project_key, i.summary AS summary,
        i.priority AS priority, i.labels AS labels, i.created_at AS created_at,
        i.updated_at AS updated_at, i.resolved_at AS resolved_at, i.url AS url,
        i.pg_id AS uid, 1.5 AS score, s.name AS sprint,
-       a.account_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
-       r.account_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
+       a.pg_id AS assignee_id, a.display_name AS assignee_name, assignee_login AS assignee_login,
+       r.pg_id AS reporter_id, r.display_name AS reporter_name, reporter_login AS reporter_login
 ORDER BY i.resolved_at IS NOT NULL, coalesce(i.updated_at, i.created_at) DESC, i.key
 LIMIT $limit
 """
