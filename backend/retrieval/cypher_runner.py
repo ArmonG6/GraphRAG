@@ -94,6 +94,12 @@ def _blank_opaque_tokens(query: str) -> str:
     return _OPAQUE_TOKEN_RE.sub(lambda m: " " * len(m.group()), query)
 
 
+def code_without_literals(query: str) -> str:
+    """The query with its strings, comments and backtick identifiers blanked out, for scanning
+    the code itself (retrieval.scope reads the labels a query matches this way)."""
+    return _blank_opaque_tokens(query)
+
+
 def _strip_trailing_semicolon(query: str) -> str:
     query = query.strip()
     if query.endswith(";"):
